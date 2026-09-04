@@ -24,7 +24,13 @@ import java.util.regex.Pattern;
 @Slf4j
 @RequiredArgsConstructor
 public class LottoServiceImpl implements LottoService {
+    private static final int LOTTO_PURCHASE_AMOUNT = 5_000;
+    private static final int PENSION_PURCHASE_AMOUNT = 5_000;
+    private static final int WEEKLY_PURCHASE_AMOUNT = LOTTO_PURCHASE_AMOUNT + PENSION_PURCHASE_AMOUNT;
+    private static final String LOTTO_CHANNEL_ID = "5zqu88zsef83x8kj86igsqe1wa";
+
     private final MattermostUtil mattermostUtil;
+    private final PensionLotteryPurchase pensionLotteryPurchase;
 
     @Value("${lotto.username:}")
     private String lottoUsername;
@@ -40,7 +46,7 @@ public class LottoServiceImpl implements LottoService {
         try {
             login(driver, wait);
 
-            account(driver, wait);
+            account(driver, wait, WEEKLY_PURCHASE_AMOUNT);
         } catch (Exception e) {
             log.error("예치금 조회 실패", e);
             throw asRuntimeException("예치금 조회 실패", e);
@@ -58,13 +64,33 @@ public class LottoServiceImpl implements LottoService {
             login(driver, wait);
 
 
-            account(driver, wait);
+            account(driver, wait, LOTTO_PURCHASE_AMOUNT);
 
 
             buy(driver, wait);
         } catch (Exception e) {
             log.error("로또 구매 실패", e);
             throw asRuntimeException("로또 구매 실패", e);
+        } finally {
+            driver.quit();
+        }
+    }
+
+    @Override
+    public void buyPension() {
+        WebDriver driver = createWebDriver();
+        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+
+        try {
+            login(driver, wait);
+            account(driver, wait, PENSION_PURCHASE_AMOUNT);
+
+            PensionLotteryPurchase.PurchaseReceipt receipt = pensionLotteryPurchase.purchase(driver);
+            mattermostUtil.send(receipt.toMattermostMessage(), LOTTO_CHANNEL_ID);
+        } catch (Exception e) {
+            log.error("연금복권720+ 구매 또는 영수증 검증 실패", e);
+            mattermostUtil.send("❌ 연금복권720+ 구매 또는 영수증 검증 실패: " + e.getMessage(), LOTTO_CHANNEL_ID);
+            throw asRuntimeException("연금복권720+ 구매 또는 영수증 검증 실패", e);
         } finally {
             driver.quit();
         }
@@ -171,7 +197,7 @@ public class LottoServiceImpl implements LottoService {
         ));
     }
 
-    private void account(WebDriver driver, WebDriverWait wait) {
+    private void account(WebDriver driver, WebDriverWait wait, int requiredBalance) {
         driver.get("https://www.dhlottery.co.kr/mypage/home");
 
         try {
@@ -187,9 +213,9 @@ public class LottoServiceImpl implements LottoService {
             log.info("예치금 잔액: {}", balance);
             mattermostUtil.send("예치금 잔액 : " + balance, "5zqu88zsef83x8kj86igsqe1wa");
 
-            if (1000 * 5 > balance) {
+            if (requiredBalance > balance) {
                 //잔액부족
-                throw new BalanceError();
+                throw new BalanceError(requiredBalance, balance);
             }
         } catch (InterruptedException e) {
             log.error("예치금 조회 중 오류 > {}", e);
@@ -1695,9 +1721,9 @@ public class LottoServiceImpl implements LottoService {
     }
 
     public class BalanceError extends RuntimeException {
-        public BalanceError() {
-            super("예치금 잔액이 부족합니다.");
-            mattermostUtil.send("예치금 잔액이 부족합니다.", "5zqu88zsef83x8kj86igsqe1wa");
+        public BalanceError(int requiredBalance, int balance) {
+            super("예치금 잔액이 부족합니다. 필요: " + requiredBalance + "원, 현재: " + balance + "원");
+            mattermostUtil.send(getMessage(), LOTTO_CHANNEL_ID);
         }
     }
 

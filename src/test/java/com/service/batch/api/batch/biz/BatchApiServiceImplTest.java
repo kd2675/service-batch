@@ -8,6 +8,7 @@ import com.service.batch.service.sport.biz.ReserveSportSVC;
 import com.service.batch.service.stock.biz.StockService;
 import com.service.batch.utils.MattermostResetState;
 import org.example.core.request.BatchExecuteRequest;
+import org.example.core.request.BatchServiceRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -111,5 +112,12 @@ class BatchApiServiceImplTest {
 
         assertThat(result).isEqualTo(BatchExecutionResult.SKIPPED_ALREADY_RUNNING);
         verify(jobLauncher, never()).run(any(), any());
+    }
+
+    @Test
+    void routesPensionPurchaseServiceRequest() {
+        service.service(BatchServiceRequest.buyPension());
+
+        verify(lottoService).buyPension();
     }
 }

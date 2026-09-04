@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
  * 테스트 엔드포인트:
  * - POST /lotto/api/account - 예치금 조회
  * - POST /lotto/api/buy - 로또 구매
+ * - POST /lotto/api/pension/buy - 연금복권720+ 구매
  * - POST /lotto/api/check - 당첨 확인
  */
 @Slf4j
@@ -59,6 +60,25 @@ public class LottoController {
             log.error("❌ 로또 구매 실패", e);
             return ResponseEntity.internalServerError()
                     .body(new ApiResponse("FAILED", "로또 구매 중 오류 발생: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * 연금복권720+ 모든 조 자동번호 1세트(5매) 구매 API
+     *
+     * @return ResponseEntity 성공/실패 메시지
+     */
+    @PostMapping("/pension/buy")
+    public ResponseEntity<?> buyPensionLottery() {
+        try {
+            log.info("🎫 연금복권720+ 구매 시작...");
+            lottoService.buyPension();
+            return ResponseEntity.ok()
+                    .body(new ApiResponse("SUCCESS", "연금복권720+ 구매가 완료되었습니다"));
+        } catch (Exception e) {
+            log.error("❌ 연금복권720+ 구매 실패", e);
+            return ResponseEntity.internalServerError()
+                    .body(new ApiResponse("FAILED", "연금복권720+ 구매 중 오류 발생: " + e.getMessage()));
         }
     }
     

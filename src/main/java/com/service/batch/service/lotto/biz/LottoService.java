@@ -6,6 +6,7 @@ public interface LottoService {
     void account();
     void check();
     void buy();
+    void buyPension();
 
     void checkBob(WebhookDTO webhookDTO);
 }

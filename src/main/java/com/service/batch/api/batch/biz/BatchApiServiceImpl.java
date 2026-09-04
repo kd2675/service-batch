@@ -46,6 +46,7 @@ public class BatchApiServiceImpl implements BatchApiService{
             "account",
             "check",
             "buy",
+            "buyPension",
             "reset",
             "saveCoinDataBTC",
             "logCacheStats",
@@ -193,6 +194,7 @@ public class BatchApiServiceImpl implements BatchApiService{
             case "account" -> lottoService.account();
             case "check" -> lottoService.check();
             case "buy" -> lottoService.buy();
+            case "buyPension" -> lottoService.buyPension();
             case "reset" -> reset.mattermostDelReset();
             case "saveCoinDataBTC" -> insCoinService.saveCoinDataBTC();
             case "logCacheStats" -> stockService.logCacheStats();
