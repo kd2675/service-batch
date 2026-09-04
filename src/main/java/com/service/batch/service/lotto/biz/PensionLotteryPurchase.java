@@ -1,9 +1,9 @@
 package com.service.batch.service.lotto.biz;
 
 import lombok.extern.slf4j.Slf4j;
-import org.openqa.selenium.Alert;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.NoAlertPresentException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -26,6 +26,19 @@ public class PensionLotteryPurchase {
     private static final String MAIN_URL = "https://www.dhlottery.co.kr/main";
     private static final int SET_TICKET_COUNT = 5;
     private static final int SET_PRICE = 5_000;
+    private static final By INLINE_ALL_GROUPS = By.id("lotto720_radio_group_wrapper_all");
+    private static final By OPEN_NUMBER_SELECTION = By.cssSelector(
+            "[onclick='selNumberPopup()'], [onclick='selNumberPopup();']");
+    private static final By AUTOMATIC_NUMBER = By.cssSelector(
+            "[onclick='doAuto()'], [onclick='doAuto();']");
+    private static final By VERIFY_NUMBER = By.cssSelector(
+            "[onclick='doVerify()'], [onclick='doVerify();']");
+    private static final By ORDER = By.cssSelector(
+            "[onclick='doOrder()'], [onclick='doOrder();']");
+    private static final By CONFIRM_ORDER = By.cssSelector(
+            "[onclick='doOrderRequest()'], [onclick='doOrderRequest();']");
+    private static final By LEGACY_RECEIPT = By.cssSelector(".buyComplete");
+    private static final By CURRENT_RECEIPT = By.id("lotto720_popup_pay");
 
     PurchaseReceipt purchase(WebDriver driver) {
         WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(20));
@@ -41,16 +54,16 @@ public class PensionLotteryPurchase {
                 return null;
             }
         });
+        String selectedRound = driver.findElement(By.id("ROUND")).getAttribute("value");
+        String selectedAmount = driver.findElement(By.id("curpay")).getAttribute("value");
+        validateSelectionSummary(selectedRound, selectedAmount);
 
-        WebElement buyButton = wait.until(ExpectedConditions.elementToBeClickable(
-                By.cssSelector("a[onclick='doOrder();']")));
-        buyButton.click();
+        clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(ORDER)));
+        completePurchaseConfirmation(driver, wait, js);
 
-        Alert confirmation = wait.until(ExpectedConditions.alertIsPresent());
-        confirmation.accept();
-
-        wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector(".buyComplete")));
-        PurchaseReceipt receipt = readReceipt(driver, wait, selectedTickets);
+        wait.until(currentDriver -> isDisplayed(currentDriver, LEGACY_RECEIPT)
+                || isDisplayed(currentDriver, CURRENT_RECEIPT));
+        PurchaseReceipt receipt = readReceipt(driver, wait, selectedTickets, selectedRound, selectedAmount);
         log.info("연금복권720+ 구매 영수증 검증 완료: {}", receipt);
         return receipt;
     }
@@ -98,14 +111,18 @@ public class PensionLotteryPurchase {
     }
 
     private void selectAutomaticAllGroupSet(WebDriver driver, WebDriverWait wait, JavascriptExecutor js) {
-        clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(
-                By.cssSelector("a[onclick='selNumberPopup();']"))));
-        wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("popup4")));
-
-        WebElement allGroups = wait.until(ExpectedConditions.presenceOfElementLocated(By.id("group_sel0")));
-        clickWithJavaScript(js, allGroups);
-        clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(
-                By.cssSelector("#popup4 a[onclick='doAuto();']"))));
+        WebElement allGroups;
+        if (driver.findElements(INLINE_ALL_GROUPS).isEmpty()) {
+            clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(OPEN_NUMBER_SELECTION)));
+            wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("popup4")));
+            allGroups = wait.until(ExpectedConditions.presenceOfElementLocated(By.id("group_sel0")));
+        } else {
+            allGroups = wait.until(ExpectedConditions.presenceOfElementLocated(INLINE_ALL_GROUPS));
+        }
+        if (!allGroups.isSelected()) {
+            clickWithJavaScript(js, allGroups);
+        }
+        clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(AUTOMATIC_NUMBER)));
 
         wait.until(currentDriver -> {
             String autoProcess = currentDriver.findElement(By.id("auto_process")).getAttribute("value");
@@ -113,8 +130,56 @@ public class PensionLotteryPurchase {
             return "Y".equals(autoProcess) && selectedNumber != null && selectedNumber.matches("\\d{6}");
         });
 
-        clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(
-                By.cssSelector("#popup4 a[onclick='doVerify();']"))));
+        clickWithJavaScript(js, wait.until(ExpectedConditions.elementToBeClickable(VERIFY_NUMBER)));
+    }
+
+    static void validateSelectionSummary(String round, String amount) {
+        if (round == null || !round.matches("\\d+")) {
+            throw new IllegalStateException("연금복권 구매회차를 확인할 수 없습니다: " + round);
+        }
+        if (amount == null || !amount.matches("\\d+") || Integer.parseInt(amount) != SET_PRICE) {
+            throw new IllegalStateException("연금복권 결제 예정 금액이 5,000원이 아닙니다: " + amount);
+        }
+    }
+
+    private void completePurchaseConfirmation(WebDriver driver, WebDriverWait wait, JavascriptExecutor js) {
+        PurchaseStep step = wait.until(this::currentPurchaseStep);
+        if (step == PurchaseStep.BROWSER_CONFIRMATION) {
+            driver.switchTo().alert().accept();
+            step = wait.until(this::currentPurchaseStep);
+        }
+        if (step == PurchaseStep.PAGE_CONFIRMATION) {
+            WebElement confirmation = wait.until(currentDriver -> firstDisplayed(currentDriver, CONFIRM_ORDER));
+            clickWithJavaScript(js, confirmation);
+        }
+    }
+
+    private PurchaseStep currentPurchaseStep(WebDriver driver) {
+        try {
+            driver.switchTo().alert();
+            return PurchaseStep.BROWSER_CONFIRMATION;
+        } catch (NoAlertPresentException ignored) {
+            // Continue with the in-page confirmation used by the current desktop game.
+        }
+
+        if (firstDisplayed(driver, CONFIRM_ORDER) != null) {
+            return PurchaseStep.PAGE_CONFIRMATION;
+        }
+        if (isDisplayed(driver, LEGACY_RECEIPT) || isDisplayed(driver, CURRENT_RECEIPT)) {
+            return PurchaseStep.RECEIPT;
+        }
+        return null;
+    }
+
+    private WebElement firstDisplayed(WebDriver driver, By selector) {
+        return driver.findElements(selector).stream()
+                .filter(WebElement::isDisplayed)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private boolean isDisplayed(WebDriver driver, By selector) {
+        return firstDisplayed(driver, selector) != null;
     }
 
     private void clickWithJavaScript(JavascriptExecutor js, WebElement element) {
@@ -156,11 +221,12 @@ public class PensionLotteryPurchase {
         }
     }
 
-    private PurchaseReceipt readReceipt(WebDriver driver, WebDriverWait wait, List<String> selectedTickets) {
+    private PurchaseReceipt readReceipt(WebDriver driver, WebDriverWait wait, List<String> selectedTickets,
+                                        String selectedRound, String selectedAmount) {
         String status = text(wait, By.cssSelector(".saleRetMsg"));
-        String round = text(wait, By.cssSelector(".buyRound"));
+        String round = optionalVisibleText(driver, By.cssSelector(".buyRound"), selectedRound);
         String orderNumber = text(wait, By.cssSelector(".orderNo"));
-        String amount = text(wait, By.cssSelector(".orderPay"));
+        String amount = optionalVisibleText(driver, By.cssSelector(".orderPay"), selectedAmount);
         String saleCount = text(wait, By.cssSelector(".saleCnt"));
         String failureCount = text(wait, By.cssSelector(".failCnt"));
         List<String> receiptTickets = driver.findElements(
@@ -171,6 +237,11 @@ public class PensionLotteryPurchase {
 
         return validateReceipt(status, round, orderNumber, amount, saleCount, failureCount,
                 receiptTickets, selectedTickets);
+    }
+
+    private String optionalVisibleText(WebDriver driver, By selector, String fallback) {
+        WebElement element = firstDisplayed(driver, selector);
+        return element == null ? fallback : element.getText().trim();
     }
 
     private String text(WebDriverWait wait, By selector) {
@@ -242,5 +313,11 @@ public class PensionLotteryPurchase {
                     + "거래번호: " + orderNumber + "\n"
                     + "구매번호: " + formattedTickets;
         }
+    }
+
+    private enum PurchaseStep {
+        BROWSER_CONFIRMATION,
+        PAGE_CONFIRMATION,
+        RECEIPT
     }
 }

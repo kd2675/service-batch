@@ -81,4 +81,16 @@ class PensionLotteryPurchaseTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("일치하지 않습니다");
     }
+
+    @Test
+    void validatesTheRoundAndPaymentBeforeSubmittingTheCurrentDesktopForm() {
+        PensionLotteryPurchase.validateSelectionSummary("330", "5000");
+    }
+
+    @Test
+    void rejectsAnUnexpectedPaymentBeforeSubmittingTheCurrentDesktopForm() {
+        assertThatThrownBy(() -> PensionLotteryPurchase.validateSelectionSummary("330", "4000"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("결제 예정 금액");
+    }
 }
