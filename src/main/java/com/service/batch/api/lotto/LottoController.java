@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.*;
  * - POST /lotto/api/account - 예치금 조회
  * - POST /lotto/api/buy - 로또 구매
  * - POST /lotto/api/pension/buy - 연금복권720+ 구매
+ * - POST /lotto/api/pension/check - 연금복권720+ 최신 추첨 회차 당첨 확인
  * - POST /lotto/api/check - 당첨 확인
  */
 @Slf4j
@@ -82,6 +83,19 @@ public class LottoController {
         }
     }
     
+    @PostMapping("/pension/check")
+    public ResponseEntity<?> checkPensionWinning() {
+        try {
+            lottoService.checkPension();
+            return ResponseEntity.ok()
+                    .body(new ApiResponse("SUCCESS", "연금복권720+ 당첨 확인이 완료되었습니다"));
+        } catch (Exception e) {
+            log.error("연금복권720+ 당첨 확인 실패", e);
+            return ResponseEntity.internalServerError()
+                    .body(new ApiResponse("FAILED", "연금복권720+ 당첨 확인 중 오류 발생: " + e.getMessage()));
+        }
+    }
+
     /**
      * 당첨 확인 API
      * 구매 내역 조회 및 당첨 번호와 비교

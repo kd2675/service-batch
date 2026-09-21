@@ -31,6 +31,7 @@ public class LottoServiceImpl implements LottoService {
 
     private final MattermostUtil mattermostUtil;
     private final PensionLotteryPurchase pensionLotteryPurchase;
+    private final PensionLotteryCheck pensionLotteryCheck;
 
     @Value("${lotto.username:}")
     private String lottoUsername;
@@ -91,6 +92,22 @@ public class LottoServiceImpl implements LottoService {
             log.error("연금복권720+ 구매 또는 영수증 검증 실패", e);
             mattermostUtil.send("❌ 연금복권720+ 구매 또는 영수증 검증 실패: " + e.getMessage(), LOTTO_CHANNEL_ID);
             throw asRuntimeException("연금복권720+ 구매 또는 영수증 검증 실패", e);
+        } finally {
+            driver.quit();
+        }
+    }
+
+    @Override
+    public void checkPension() {
+        WebDriver driver = createWebDriver();
+        try {
+            login(driver, new WebDriverWait(driver, Duration.ofSeconds(10)));
+            PensionLotteryCheck.CheckReport report = pensionLotteryCheck.check(driver);
+            mattermostUtil.send(report.toMattermostMessage(), LOTTO_CHANNEL_ID);
+            log.info("연금복권720+ {}회 확인 완료: {}매", report.draw().round(), report.ticketCount());
+        } catch (Exception e) {
+            log.error("연금복권720+ 당첨 확인 실패", e);
+            throw asRuntimeException("연금복권720+ 당첨 확인 실패", e);
         } finally {
             driver.quit();
         }

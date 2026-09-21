@@ -120,4 +120,13 @@ class BatchApiServiceImplTest {
 
         verify(lottoService).buyPension();
     }
+
+    @Test
+    void routesPensionCheckWithoutPurchasing() {
+        service.service(BatchServiceRequest.checkPension());
+
+        verify(lottoService).checkPension();
+        verify(lottoService, never()).buyPension();
+        verify(lottoService, never()).buy();
+    }
 }
