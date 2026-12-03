@@ -75,7 +75,11 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         commandMap.put(WebhookEnum.COMMAND_800.getKey(), () -> lottoService.checkBob(webhookDTO));
 
         for (WebhookEnum webhookEnum : WebhookEnum.values()) {
-            commandMap.put(webhookEnum.getShortKey(), commandMap.get(webhookEnum.getKey()));
+            Runnable handler = commandMap.get(webhookEnum.getKey());
+            commandMap.put(webhookEnum.getShortKey(), handler);
+            for (String alias : webhookEnum.getAliases()) {
+                commandMap.put(alias, handler);
+            }
         }
 
         commandMap.getOrDefault(cmd, () -> notRun(webhookDTO)).run();

@@ -1,15 +1,15 @@
 package com.service.batch.service.webhook.api.vo;
 
-import lombok.AllArgsConstructor;
 import lombok.Getter;
 
+import java.util.List;
+
 @Getter
-@AllArgsConstructor
 public enum WebhookEnum {
     COMMAND_100(100L, "$t", "$ㅅ", "퇴근까지 남은 시간 알려드립니다."),
     COMMAND_101(101L, "$ut", "$ㅕㅅ", "출근 후 지난 시간 알려드립니다."),
 
-    COMMAND_200(200L, "$news", "$n", "최근 뉴스 검색. 예시 $n 미국이 중국에 AI 칩을 못 팔게 하는 조치 / $n 삼성전자,HBM4 0 5"),
+    COMMAND_200(200L, "$news", "$n", "최근 뉴스 검색 ($ㅜ). 예시 $n 미국이 중국에 AI 칩을 못 팔게 하는 조치 / $n 삼성전자,HBM4 0 5", "$ㅜ"),
     COMMAND_202(202L, "$subscribeNews", "$scn", "뉴스구독 리스트 ex)$scn"),
     COMMAND_203(203L, "$subscribeNewsIns", "$scni", "뉴스구독 추가 ex)$scni 밥,세일,탕수육(and조건), $scn '밥 세일 탕수육'(한줄)"),
     COMMAND_204(204L, "$subscribeNewsDel", "$scnd", "뉴스구독 삭제 ex)$scnd 3(id)"),
@@ -38,8 +38,17 @@ public enum WebhookEnum {
     COMMAND_800(800L, "$lottoSearch", "$lotto", "로또 당첨 확인"),
     COMMAND(9999L, "$command", "$c", "명령어 설명");
 
-    private Long id;
-    private String key;
-    private String shortKey;
-    private String value;
+    private final Long id;
+    private final String key;
+    private final String shortKey;
+    private final String value;
+    private final List<String> aliases;
+
+    WebhookEnum(Long id, String key, String shortKey, String value, String... aliases) {
+        this.id = id;
+        this.key = key;
+        this.shortKey = shortKey;
+        this.value = value;
+        this.aliases = List.of(aliases);
+    }
 }
