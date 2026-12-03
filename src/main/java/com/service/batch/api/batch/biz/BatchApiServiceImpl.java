@@ -40,7 +40,8 @@ public class BatchApiServiceImpl implements BatchApiService{
     private static final String LOCK_PREFIX = "service-batch:";
     private static final Set<String> SINGLE_INSTANCE_JOB_TYPES = Set.of(
             NewsJob.INS_NEWS_JOB,
-            NewsJob.SEND_NEWS_FLASH_JOB
+            NewsJob.SEND_NEWS_FLASH_JOB,
+            NewsJob.DEL_NEWS_JOB
     );
     private static final Set<String> SERVICE_JOB_TYPES = Set.of(
             "account",

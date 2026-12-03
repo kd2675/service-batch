@@ -119,10 +119,10 @@ public class NewsReader {
         reader.setName("jpaPagingItemReader");
         reader.setPageSize(PAGE_SIZE);
         reader.setEntityManagerFactory(entityManagerFactory);
-        reader.setQueryString("SELECT e FROM NewsEntity e WHERE e.pubDate < :date");
+        reader.setQueryString("SELECT e FROM NewsEntity e WHERE e.pubDate < :date order by e.pubDate, e.id");
 
         HashMap<String, Object> param = new HashMap<>();
-        param.put("date", LocalDateTime.now().minusHours(24));
+        param.put("date", LocalDateTime.now(ZoneId.of("Asia/Seoul")).minusDays(7));
         reader.setParameterValues(param);
         return reader;
     }

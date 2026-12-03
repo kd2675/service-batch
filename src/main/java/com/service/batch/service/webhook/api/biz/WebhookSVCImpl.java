@@ -3,13 +3,10 @@ package com.service.batch.service.webhook.api.biz;
 
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.entity.NewsSubscribeEntity;
-import com.service.batch.database.crawling.entity.OldNewsEntity;
-import com.service.batch.database.crawling.repository.NewsREP;
 import com.service.batch.database.crawling.repository.NewsSubscribeEntityREP;
-import com.service.batch.database.crawling.repository.OldNewsREP;
-import com.service.batch.database.crawling.specification.NewsSpec;
-import com.service.batch.database.crawling.specification.OldNewsSpec;
 import com.service.batch.service.lotto.biz.LottoService;
+import com.service.batch.service.news.search.RecentNewsQuery;
+import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
 import com.service.batch.utils.BugsApiUtil;
@@ -17,9 +14,6 @@ import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.YoutubeApiUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,8 +34,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     private final WatchSVC watchSVC;
     private final HotdealSVC hotdealSVC;
 
-    private final NewsREP newsREP;
-    private final OldNewsREP oldNewsREP;
+    private final RecentNewsSearch recentNewsSearch;
     private final NewsSubscribeEntityREP newsSubscribeEntityREP;
     private final LottoService lottoService;
 
@@ -60,7 +53,6 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         commandMap.put(WebhookEnum.COMMAND_100.getKey(), () -> this.time(webhookDTO));
         commandMap.put(WebhookEnum.COMMAND_101.getKey(), () -> this.uptime(webhookDTO));
         commandMap.put(WebhookEnum.COMMAND_200.getKey(), () -> this.news(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_201.getKey(), () -> this.oldNews(webhookDTO));
         commandMap.put(WebhookEnum.COMMAND_202.getKey(), () -> this.selNewsSubscribe(webhookDTO));
         commandMap.put(WebhookEnum.COMMAND_203.getKey(), () -> this.insNewsSubscribe(webhookDTO));
         commandMap.put(WebhookEnum.COMMAND_204.getKey(), () -> this.delNewsSubscribe(webhookDTO));
@@ -92,63 +84,20 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     @Transactional(readOnly = true)
     @Override
     public void news(WebhookDTO webhookDTO) {
-        String[] webhookText = WebhookUtils.parseSplitText(webhookDTO.getText());
-        int[] pagingInfo = WebhookUtils.getPagingInfo(webhookText);
-
-        if ((webhookText.length != 2 && webhookText.length != 4) || pagingInfo[1] > 10) {
-            this.notRun(webhookDTO);
+        RecentNewsQuery query;
+        try {
+            query = RecentNewsQuery.parse(webhookDTO.getText());
+        } catch (IllegalArgumentException e) {
+            mattermostUtil.sendWebhookChannel("사용법 `$n 검색어 또는 문장`, 페이지 지정은 `$n \"검색어\" 0 5`", webhookDTO);
             return;
         }
 
-        String searchText = webhookText[1];
-        int pageNo = pagingInfo[0];
-        int pagePerCnt = pagingInfo[1];
-
-        List<NewsEntity> newsEntities = searchNews(searchText, pageNo, pagePerCnt);
+        List<NewsEntity> newsEntities = recentNewsSearch.search(query);
         if (!newsEntities.isEmpty()) {
             mattermostUtil.sendWebhookChannel(convertNewsMattermostMessage(newsEntities), webhookDTO);
         } else {
             mattermostUtil.sendWebhookChannel("검색된 기사가 없습니다.", webhookDTO);
         }
-    }
-
-    private boolean isValidInput(String[] args) {
-        return args.length == 4 && Integer.parseInt(args[3]) <= 10;
-    }
-
-    private List<NewsEntity> searchNews(String searchText, int pageNo, int pagePerCnt) {
-        Pageable pageable = PageRequest.of(pageNo, pagePerCnt, Sort.Direction.DESC, "id");
-        List<String> searchTerms = Arrays.asList(searchText.split(","));
-        return newsREP.findAll(NewsSpec.searchWith(searchTerms), pageable).getContent();
-    }
-
-    @Transactional(readOnly = true)
-    @Override
-    public void oldNews(WebhookDTO webhookDTO) {
-        String[] webhookText = WebhookUtils.parseSplitText(webhookDTO.getText());
-        int[] pagingInfo = WebhookUtils.getPagingInfo(webhookText);
-
-        if ((webhookText.length != 2 && webhookText.length != 4) || pagingInfo[1] > 10) {
-            this.notRun(webhookDTO);
-            return;
-        }
-
-        String searchText = webhookText[1];
-        int pageNo = pagingInfo[0];
-        int pagePerCnt = pagingInfo[1];
-
-        List<OldNewsEntity> oldNewsEntities = searchOldNews(searchText, pageNo, pagePerCnt);
-        if (!oldNewsEntities.isEmpty()) {
-            mattermostUtil.sendWebhookChannel(convertOldNewsMattermostMessage(oldNewsEntities), webhookDTO);
-        } else {
-            mattermostUtil.sendWebhookChannel("검색된 기사가 없습니다.", webhookDTO);
-        }
-    }
-
-    private List<OldNewsEntity> searchOldNews(String searchText, int pageNo, int pagePerCnt) {
-        Pageable pageable = PageRequest.of(pageNo, pagePerCnt, Sort.Direction.DESC, "id");
-        List<String> searchTerms = Arrays.asList(searchText.split(","));
-        return oldNewsREP.findAll(OldNewsSpec.searchWith(searchTerms), pageable).getContent();
     }
 
     private String convertNewsMattermostMessage(List<NewsEntity> entityList) {
@@ -172,42 +121,6 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
                     break;
                 }
                 NewsEntity remove = q.remove();
-
-                content += "| " + dtf.format(remove.getPubDate())
-                        + " | " + "[" + remove.getTitle().replaceAll(regexEmojis, "")
-                        .replace("[", "")
-                        .replace("]", "")
-                        .replace("♥", "")
-                        .replace("|", "") + "]" + "(" + remove.getLink() + ")";
-            }
-            content += " |\n";
-            result.append(content);
-        }
-
-        return result.toString();
-    }
-
-    private String convertOldNewsMattermostMessage(List<OldNewsEntity> entityList) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| 시각 | 제목 |\n";
-        String line = "| :-:|:--: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-
-        Queue<OldNewsEntity> q = new LinkedList<>(entityList);
-        while (!q.isEmpty()) {
-            String content = "";
-            for (int i = 0; i < 1; i++) {
-                if (q.isEmpty()) {
-                    break;
-                }
-                OldNewsEntity remove = q.remove();
 
                 content += "| " + dtf.format(remove.getPubDate())
                         + " | " + "[" + remove.getTitle().replaceAll(regexEmojis, "")

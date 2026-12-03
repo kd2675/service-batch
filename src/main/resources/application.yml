@@ -74,3 +74,8 @@ lotto:
 sport:
   username: ${SPORTS_USERNAME:}
   password: ${SPORTS_PASSWORD:}
+
+news:
+  search:
+    enabled: ${NEWS_SEARCH_ENABLED:false}
+    url: ${NEWS_SEARCH_URL:http://news-search:18081}
