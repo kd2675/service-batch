@@ -2,18 +2,13 @@ package com.service.batch.service.webhook.api.biz;
 
 
 import com.service.batch.database.crawling.entity.NewsEntity;
-import com.service.batch.database.crawling.entity.NewsSubscribeEntity;
-import com.service.batch.database.crawling.repository.NewsSubscribeEntityREP;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
-import com.service.batch.utils.BugsApiUtil;
 import com.service.batch.utils.MattermostUtil;
-import com.service.batch.utils.YoutubeApiUtil;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,21 +16,20 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
-@Slf4j
 @RequiredArgsConstructor
 @Service
 public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
+    private static final int MAX_RPS_PARTICIPANTS = 100;
+    private static final List<String> RPS_MOVES = List.of("가위", "바위", "보");
     private final MattermostUtil mattermostUtil;
-    private final BugsApiUtil bugsApiUtil;
-    private final YoutubeApiUtil youtubeApiUtil;
 
     private final MusicSVC musicSVC;
     private final WatchSVC watchSVC;
-    private final HotdealSVC hotdealSVC;
 
     private final RecentNewsSearch recentNewsSearch;
-    private final NewsSubscribeEntityREP newsSubscribeEntityREP;
     private final LottoService lottoService;
 
     @Override
@@ -46,43 +40,56 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     @Transactional
     @Override
     public void cmdCall(WebhookDTO webhookDTO) {
-        String cmd = webhookDTO.getText().split(" ")[0];
-
-        Map<String, Runnable> commandMap = new HashMap<>();
-        commandMap.put(WebhookEnum.COMMAND.getKey(), () -> this.help(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_100.getKey(), () -> this.time(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_101.getKey(), () -> this.uptime(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_200.getKey(), () -> this.news(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_202.getKey(), () -> this.selNewsSubscribe(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_203.getKey(), () -> this.insNewsSubscribe(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_204.getKey(), () -> this.delNewsSubscribe(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_300.getKey(), () -> musicSVC.music(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_301.getKey(), () -> musicSVC.musicSearch(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_302.getKey(), () -> musicSVC.musicPlay(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_303.getKey(), () -> musicSVC.playlist(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_304.getKey(), () -> musicSVC.playlistAdd(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_305.getKey(), () -> musicSVC.playlistRemove(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_400.getKey(), () -> watchSVC.watch(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_401.getKey(), () -> watchSVC.watchList(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_402.getKey(), () -> watchSVC.watchAdd(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_403.getKey(), () -> watchSVC.watchY(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_404.getKey(), () -> watchSVC.watchRemove(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_600.getKey(), () -> hotdealSVC.hotdealSearch(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_601.getKey(), () -> hotdealSVC.hotdealSearchApi(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_602.getKey(), () -> hotdealSVC.hotdealAlimIns(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_603.getKey(), () -> hotdealSVC.hotdealAlimDel(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_604.getKey(), () -> hotdealSVC.hotdealAlimList(webhookDTO));
-        commandMap.put(WebhookEnum.COMMAND_800.getKey(), () -> lottoService.checkBob(webhookDTO));
-
-        for (WebhookEnum webhookEnum : WebhookEnum.values()) {
-            Runnable handler = commandMap.get(webhookEnum.getKey());
-            commandMap.put(webhookEnum.getShortKey(), handler);
-            for (String alias : webhookEnum.getAliases()) {
-                commandMap.put(alias, handler);
-            }
+        String text = Objects.toString(webhookDTO.getText(), "").strip();
+        String[] parts = text.split("\\s+", 2);
+        Optional<WebhookEnum> command = WebhookEnum.find(parts[0]);
+        if (command.isEmpty()) {
+            notRun(webhookDTO);
+            return;
         }
 
-        commandMap.getOrDefault(cmd, () -> notRun(webhookDTO)).run();
+        String arguments = parts.length == 2 ? parts[1] : "";
+        webhookDTO.setText(parts.length == 2 ? parts[0] + " " + arguments : parts[0]);
+        Consumer<WebhookDTO> handler = switch (command.get()) {
+            case COMMAND -> this::help;
+            case COMMAND_100 -> this::time;
+            case COMMAND_101 -> this::uptime;
+            case COMMAND_200 -> this::news;
+            case COMMAND_300 -> musicSVC::music;
+            case COMMAND_301 -> musicSVC::musicSearch;
+            case COMMAND_302 -> musicSVC::musicPlay;
+            case COMMAND_303 -> musicSVC::playlist;
+            case COMMAND_304 -> musicSVC::playlistAdd;
+            case COMMAND_305 -> musicSVC::playlistRemove;
+            case COMMAND_400 -> watchSVC::watch;
+            case COMMAND_401 -> watchSVC::watchList;
+            case COMMAND_402 -> watchSVC::watchAdd;
+            case COMMAND_403 -> watchSVC::watchY;
+            case COMMAND_404 -> watchSVC::watchRemove;
+            case COMMAND_500 -> request -> rockScissorsPaper(request, arguments);
+            case COMMAND_800 -> lottoService::checkBob;
+        };
+        handler.accept(webhookDTO);
+    }
+
+    private void rockScissorsPaper(WebhookDTO webhookDTO, String arguments) {
+        int participants;
+        try {
+            participants = Integer.parseInt(arguments);
+        } catch (NumberFormatException e) {
+            participants = 0;
+        }
+        if (participants < 1 || participants > MAX_RPS_PARTICIPANTS) {
+            mattermostUtil.sendWebhookChannel("사용법 `$rsp 인원수` (1~" + MAX_RPS_PARTICIPANTS + "명), 예시 `$rsp 4`", webhookDTO);
+            return;
+        }
+
+        StringBuilder result = new StringBuilder("가위바위보 결과 (" + participants + "명)");
+        for (int number = 1; number <= participants; number++) {
+            int choice = ThreadLocalRandom.current().nextInt(RPS_MOVES.size());
+            result.append('\n').append(number).append("번 ").append(RPS_MOVES.get(choice));
+        }
+        mattermostUtil.sendWebhookChannel(result.toString(), webhookDTO);
     }
 
     @Transactional(readOnly = true)
@@ -241,83 +248,5 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         } else {
             mattermostUtil.sendWebhookChannel("출근하세요", webhookDTO);
         }
-    }
-
-    @Override
-    @Transactional
-    public void selNewsSubscribe(WebhookDTO webhookDTO) {
-        for (NewsSubscribeEntity entity : newsSubscribeEntityREP.findAll()) {
-
-        }
-    }
-
-    @Override
-    @Transactional
-    public void insNewsSubscribe(WebhookDTO webhookDTO) {
-        String[] webhookText = WebhookUtils.parseSplitTextTwoWord(webhookDTO.getText());
-
-        if (webhookText.length != 2) {
-            this.notRun(webhookDTO);
-            return;
-        }
-
-        String searchText = webhookText[1];
-
-        NewsSubscribeEntity newsSubscribeEntity = NewsSubscribeEntity.builder()
-                .keyword(searchText)
-                .build();
-
-        newsSubscribeEntityREP.save(newsSubscribeEntity);
-    }
-
-    @Override
-    @Transactional
-    public void delNewsSubscribe(WebhookDTO webhookDTO) {
-        String[] webhookText = WebhookUtils.parseSplitTextTwoWord(webhookDTO.getText());
-
-        if (webhookText.length != 2) {
-            this.notRun(webhookDTO);
-            return;
-        }
-
-        String searchText = webhookText[1];
-
-        NewsSubscribeEntity newsSubscribeEntity = NewsSubscribeEntity.builder()
-                .keyword(searchText)
-                .build();
-
-        newsSubscribeEntityREP.save(newsSubscribeEntity);
-    }
-
-    private String convertMattermostMessage(List<NewsSubscribeEntity> entityList) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| id | 키워드 |\n";
-        String line = "| :-:|:--: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-
-        Queue<NewsSubscribeEntity> q = new LinkedList<>(entityList);
-        while (!q.isEmpty()) {
-            String content = "";
-            for (int i = 0; i < 1; i++) {
-                if (q.isEmpty()) {
-                    break;
-                }
-                NewsSubscribeEntity remove = q.remove();
-
-                content += "| " + remove.getId()
-                        + " | " + remove.getKeyword();
-            }
-            content += " |\n";
-            result.append(content);
-        }
-
-        return result.toString();
     }
 }

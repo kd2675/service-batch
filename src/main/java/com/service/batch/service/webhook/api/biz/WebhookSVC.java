@@ -8,7 +8,4 @@ public interface WebhookSVC extends NotRunSVC {
     void time(WebhookDTO webhookDTO);
     void uptime(WebhookDTO webhookDTO);
     void news(WebhookDTO webhookDTO);
-    void insNewsSubscribe(WebhookDTO webhookDTO);
-    void delNewsSubscribe(WebhookDTO webhookDTO);
-    void selNewsSubscribe(WebhookDTO webhookDTO);
 }

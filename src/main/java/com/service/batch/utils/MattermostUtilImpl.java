@@ -90,12 +90,6 @@ public class MattermostUtilImpl implements MattermostUtil {
     }
 
     @Override
-    public ResponseEntity<MattermostPostVO> sendSubNewsChannel(String message) {
-        String channelId = ChannelEnum.MATTERMOST_CHANNEL_SUB_NEWS.getValue();
-        return send(message, channelId);
-    }
-
-    @Override
     public ResponseEntity<MattermostPostVO> sendNewsChannel(String message) {
         String channelId = ChannelEnum.MATTERMOST_CHANNEL_NEWS.getValue();
         return send(message, channelId);

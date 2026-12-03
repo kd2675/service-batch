@@ -1,8 +1,6 @@
 package com.service.batch.cron.reader;
 
 import com.service.batch.database.crawling.repository.NewsREP;
-import com.service.batch.database.crawling.repository.NewsSubscribeEntityREP;
-import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.NaverApiUtil;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
 import jakarta.persistence.EntityManagerFactory;
@@ -36,16 +34,12 @@ class NewsReaderTest {
     private NewsREP newsREP;
     @Mock
     private NaverApiUtil naverApiUtil;
-    @Mock
-    private NewsSubscribeEntityREP newsSubscribeEntityREP;
-    @Mock
-    private MattermostUtil mattermostUtil;
 
     private NewsReader newsReader;
 
     @BeforeEach
     void setUp() {
-        newsReader = new NewsReader(newsREP, naverApiUtil, newsSubscribeEntityREP, mattermostUtil);
+        newsReader = new NewsReader(newsREP, naverApiUtil);
     }
 
     @Test

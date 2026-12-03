@@ -5,12 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.service.batch.cron.common.DelJpaPagingItemReader;
 import com.service.batch.cron.enums.NewsKeywordEnum;
 import com.service.batch.database.crawling.entity.NewsEntity;
-import com.service.batch.database.crawling.entity.NewsSubscribeEntity;
 import com.service.batch.database.crawling.repository.NewsREP;
-import com.service.batch.database.crawling.repository.NewsSubscribeEntityREP;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
 import com.service.batch.service.news.api.vo.NaverNewsApiVO;
-import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.NaverApiUtil;
 import jakarta.persistence.EntityManagerFactory;
 import lombok.RequiredArgsConstructor;
@@ -50,8 +47,6 @@ public class NewsReader {
 
     private final NewsREP newsREP;
     private final NaverApiUtil naverApiUtil;
-    private final NewsSubscribeEntityREP newsSubscribeEntityREP;
-    private final MattermostUtil mattermostUtil;
 
     @Bean(name = FIND_NAVER_NEWS_API, destroyMethod = "")
     @StepScope
@@ -211,59 +206,5 @@ public class NewsReader {
         } catch (JsonProcessingException | IllegalArgumentException e) {
             throw new IllegalStateException("Invalid Naver news response", e);
         }
-    }
-
-    private void newsSubscribeAlim(List<NaverNewsApiItemVO> newsEntityVOS) {
-        List<NewsSubscribeEntity> all = newsSubscribeEntityREP.findAll();
-
-        for (NaverNewsApiItemVO itemVO : newsEntityVOS) {
-            all.stream()
-                    .filter(v -> {
-                        if (StringUtils.contains(itemVO.getTitle(), v.getKeyword())
-                                || StringUtils.contains(itemVO.getDescription(), v.getKeyword())
-                        ) {
-                            return true;
-                        }
-
-                        return false;
-                    })
-                    .findFirst()
-                    .ifPresentOrElse(
-                            v -> {
-                                mattermostUtil.sendSubNewsChannel(convertNewsMattermostMessage(itemVO));
-                            },
-                            () -> {
-
-                            }
-                    );
-        }
-    }
-
-    public String convertNewsMattermostMessage(NaverNewsApiItemVO itemVO) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| 시각 | 제목 |\n";
-        String line = "| :-:|:--: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-        String content = "";
-        for (int i = 0; i < 1; i++) {
-            content += "| " + dtf.format(LocalDateTime.parse(itemVO.getPubDate(), DateTimeFormatter.RFC_1123_DATE_TIME))
-                    + " | " + "[" + itemVO.getTitle().replaceAll(regexEmojis, "")
-                    .replace("[", "")
-                    .replace("]", "")
-                    .replace("♥", "")
-                    .replace("|", "") + "]" + "(" + itemVO.getLink() + ")";
-        }
-        content += " |\n";
-        result.append(content);
-
-
-        return result.toString();
     }
 }
