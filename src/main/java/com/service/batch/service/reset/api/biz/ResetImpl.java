@@ -12,12 +12,14 @@ import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -34,8 +36,14 @@ public class ResetImpl implements Reset {
     private final MattermostResetState mattermostResetState;
     private final MySqlNamedLock mySqlNamedLock;
 
+    @Value("${mattermost.automatic-channel-reset-enabled:false}")
+    private boolean automaticResetEnabled;
+
     @Override
     public void mattermostDelReset() {
+        if (!automaticResetEnabled) {
+            return;
+        }
         try {
             if (!mySqlNamedLock.runIfAcquired(RESET_LOCK, () -> {
                 resetMattermost();
@@ -72,18 +80,18 @@ public class ResetImpl implements Reset {
     private void delChannelPost(String id) {
         mattermostResetState.begin(id);
         try {
+            Set<String> previous = Set.of();
             for (;;) {
                 Map<String, MattermostPostVO> posts = getChannelPosts(id);
                 if (posts.isEmpty()) {
                     break;
                 }
-
-
+                if (previous.containsAll(posts.keySet())) {
+                    throw new IllegalStateException("Mattermost channel reset made no progress");
+                }
+                previous = Set.copyOf(posts.keySet());
                 for (MattermostPostVO vo : posts.values()) {
-                    try {
-                        mattermostUtil.deleteForReset(vo.getId());
-                    } catch (Exception e) {
-                    }
+                    mattermostUtil.deleteForReset(vo.getId());
                 }
 
                 if (posts.values().size() < 100) {
@@ -96,15 +104,11 @@ public class ResetImpl implements Reset {
     }
 
     private Map<String, MattermostPostVO> getChannelPosts(String channelId) {
-        try {
-            ResponseEntity<MattermostChannelVO> channel = mattermostUtil.selectAllChannel(channelId);
-            if (channel.getBody() == null || channel.getBody().getPosts() == null) {
-                return Map.of();
-            }
-            return channel.getBody().getPosts();
-        } catch (Exception e) {
-            log.warn("mattermost reset select channel posts skip channelId: {}", channelId, e);
-            return Map.of();
+        ResponseEntity<MattermostChannelVO> channel = mattermostUtil.selectAllChannel(channelId);
+        if (channel == null || !channel.getStatusCode().is2xxSuccessful()
+                || channel.getBody() == null || channel.getBody().getPosts() == null) {
+            throw new IllegalStateException("Mattermost did not return a channel post list");
         }
+        return channel.getBody().getPosts();
     }
 }

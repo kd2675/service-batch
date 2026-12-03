@@ -4,14 +4,15 @@ import com.service.batch.database.crawling.repository.NewsREP;
 import com.service.batch.database.crawling.repository.NewsSubscribeEntityREP;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.NaverApiUtil;
+import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
 import jakarta.persistence.EntityManagerFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.web.client.RestTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.http.ResponseEntity;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -20,11 +21,14 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 
 @ExtendWith(MockitoExtension.class)
 class NewsReaderTest {
@@ -36,14 +40,12 @@ class NewsReaderTest {
     private NewsSubscribeEntityREP newsSubscribeEntityREP;
     @Mock
     private MattermostUtil mattermostUtil;
-    @Mock
-    private RestTemplate restTemplate;
 
     private NewsReader newsReader;
 
     @BeforeEach
     void setUp() {
-        newsReader = new NewsReader(newsREP, naverApiUtil, newsSubscribeEntityREP, mattermostUtil, restTemplate);
+        newsReader = new NewsReader(newsREP, naverApiUtil, newsSubscribeEntityREP, mattermostUtil);
     }
 
     @Test
@@ -62,6 +64,34 @@ class NewsReaderTest {
     void doesNotQueryWhenThereAreNoCandidates() {
         assertThat(newsReader.findNewLinks(Set.of())).isEmpty();
         verify(newsREP, never()).findExistingLinks(Set.of());
+    }
+
+    @Test
+    void coversTheMissedWindowNormalizesTimeZoneAndDeduplicatesAcrossKeywords() {
+        String payload = """
+                {"items":[
+                  {"link":"https://previous-slot","pubDate":"Wed, 02 Dec 2026 17:40:00 +0000"},
+                  {"link":"https://known","pubDate":"Thu, 03 Dec 2026 02:42:00 +0900"},
+                  {"link":"https://next-slot","pubDate":"Thu, 03 Dec 2026 02:45:00 +0900"},
+                  {"link":"https://invalid","pubDate":"unknown"}
+                ]}
+                """;
+        when(naverApiUtil.conn(eq("news"), anyString(), eq(100), eq(1), eq("date"))).thenReturn(ResponseEntity.ok(payload));
+        when(newsREP.findExistingLinks(argThat(links -> links.contains("https://known"))))
+                .thenReturn(List.of("https://known"));
+
+        var result = newsReader.collectNaverNews(LocalDateTime.of(2026, 12, 3, 2, 40), LocalDateTime.of(2026, 12, 3, 2, 45));
+
+        assertThat(result.complete()).isTrue();
+        assertThat(result.items()).extracting(NaverNewsApiItemVO::getLink).containsExactly("https://previous-slot");
+    }
+
+    @Test
+    void aBrokenUpstreamResponseDoesNotLookLikeAnEmptySuccessfulScan() {
+        when(naverApiUtil.conn(eq("news"), anyString(), eq(100), eq(1), eq("date"))).thenReturn(ResponseEntity.ok("{"));
+        assertThatThrownBy(() -> newsReader.collectNaverNews(
+                LocalDateTime.of(2026, 12, 3, 2, 40), LocalDateTime.of(2026, 12, 3, 2, 45)))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

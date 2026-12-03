@@ -3,7 +3,9 @@ package com.service.batch.cron.step;
 import com.service.batch.cron.common.BasicProcessor;
 import com.service.batch.cron.processor.NewsProcessor;
 import com.service.batch.cron.reader.MattermostReader;
+import com.service.batch.cron.reader.NewsCollectionCheckpoint;
 import com.service.batch.cron.reader.NewsReader;
+import com.service.batch.cron.reader.RssNewsReader;
 import com.service.batch.cron.writer.MattermostComposeWriter;
 import com.service.batch.cron.writer.NewsComposeWriter;
 import com.service.batch.cron.writer.NewsWriter;
@@ -16,10 +18,13 @@ import org.springframework.batch.core.configuration.annotation.JobScope;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.builder.StepBuilder;
 import org.springframework.batch.item.database.JpaItemWriter;
+import org.springframework.batch.item.ItemWriter;
+import org.springframework.batch.item.ItemStreamReader;
 import org.springframework.batch.item.database.JpaPagingItemReader;
 import org.springframework.batch.item.support.CompositeItemWriter;
 import org.springframework.batch.item.support.ListItemReader;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -45,15 +50,16 @@ public class NewsStep {
             @Qualifier("crawlingTransactionManager") PlatformTransactionManager platformTransactionManager,
             @Qualifier(NewsReader.FIND_NAVER_NEWS_API) ListItemReader<NaverNewsApiItemVO> itemReader,
             @Qualifier(NewsProcessor.NAVER_NEWS_API_ITEM_VO_TO_NEWS_ENTITY) BasicProcessor<NaverNewsApiItemVO, NewsEntity> itemProcessor,
-            @Qualifier(NewsWriter.JPA_ITEM_WRITER) JpaItemWriter<NewsEntity> itemWriter
+            @Qualifier(NewsWriter.NEW_ARTICLE_WRITER) ItemWriter<NewsEntity> itemWriter,
+            ObjectProvider<NewsCollectionCheckpoint> checkpoints
     ) {
-        return new StepBuilder(INS_NEWS_STEP, jobRepository)
+        var builder = new StepBuilder(INS_NEWS_STEP, jobRepository)
                 .<NaverNewsApiItemVO, NewsEntity>chunk(INSERT_CHUNK_SIZE, platformTransactionManager)
                 .reader(itemReader)
                 .processor(itemProcessor)
-                .writer(itemWriter)
-//                .allowStartIfComplete(true)
-                .build();
+                .writer(itemWriter);
+        checkpoints.ifAvailable(builder::listener);
+        return builder.build();
     }
 
     @Bean(name = INS_RSS_NEWS_STEP)
@@ -61,16 +67,15 @@ public class NewsStep {
     public Step insRssNewsStep(
             JobRepository jobRepository,
             @Qualifier("crawlingTransactionManager") PlatformTransactionManager platformTransactionManager,
-            @Qualifier(NewsReader.FIND_RSS_NEWS) ListItemReader<RssNewsItemVO> itemReader,
+            @Qualifier(RssNewsReader.FIND_RSS_NEWS) ItemStreamReader<RssNewsItemVO> itemReader,
             @Qualifier(NewsProcessor.RSS_NEWS_ITEM_VO_TO_NEWS_ENTITY) BasicProcessor<RssNewsItemVO, NewsEntity> itemProcessor,
-            @Qualifier(NewsWriter.JPA_ITEM_WRITER) JpaItemWriter<NewsEntity> itemWriter
+            @Qualifier(NewsWriter.NEW_ARTICLE_WRITER) ItemWriter<NewsEntity> itemWriter
     ) {
         return new StepBuilder(INS_RSS_NEWS_STEP, jobRepository)
                 .<RssNewsItemVO, NewsEntity>chunk(INSERT_CHUNK_SIZE, platformTransactionManager)
                 .reader(itemReader)
                 .processor(itemProcessor)
                 .writer(itemWriter)
-//                .allowStartIfComplete(true)
                 .build();
     }
 

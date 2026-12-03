@@ -1,0 +1,23 @@
+# 분산 배치 접수와 복구
+
+`server-batch`는 작업 시각에 실행을 요청하고, `server-cloud`는 요청을 정상 워커로 전달한다. `service-batch`는 공유 MySQL에 접수 건을 저장하고, 워커별로 한 건씩 가져가 실행한다. 예약 호출과 구매 HTTP 호출은 서로 다른 실행기를 사용한다. 게이트웨이는 쓰기 요청을 다른 워커에 재전송하지 않는다.
+
+## 스키마와 설정
+
+- 기존 `BATCH` 스키마에 [`batch_dispatch.sql`](../src/main/resources/db/ddl/batch_dispatch.sql)을 적용한다. 작업 접수와 네이버 뉴스의 마지막 완료 지점을 저장한다.
+- 기존 `CRAWLING` 스키마에 [`mattermost_outbox.sql`](../src/main/resources/db/ddl/mattermost_outbox.sql)을 적용한다. 뉴스·핫딜·코인 발송 요청을 저장한다. 배치와 기존 `MATTERMOST_SENT` 작업에 사용하는 데이터소스 및 트랜잭션 매니저를 함께 사용한다.
+- 두 워커에 호환 버전을 먼저 올린 뒤, 두 DDL 적용과 공유 데이터소스를 확인해 `BATCH_DURABLE_DISPATCH_ENABLED=true`를 두 워커 모두에 설정한다. 서로 다른 값으로 동작하는 전환 시간에는 스케줄러의 신규 요청을 잠시 멈춘다. 게이트웨이가 백업 워커를 사용한다면 그 워커도 같은 스키마와 설정을 사용해야 한다.
+- 플래그를 내리기 전에 `BATCH_DISPATCH`와 `MATTERMOST_OUTBOX`의 대기 및 실행 중 작업을 확인한다. 테이블을 계속 보관하면 조회와 확인에 필요한 기록이 남는다.
+- Mattermost 채널 전체 자동 정리는 기본값이 꺼져 있다. 기존 자동 정리 정책을 의도적으로 운영하는 경우에만 `MATTERMOST_AUTOMATIC_CHANNEL_RESET_ENABLED=true`를 설정한다.
+
+## 접수와 상태
+
+`POST /service/batch/api/gateway/executeAsync`와 `POST /service/batch/api/gateway/serviceAsync`는 DB에 접수를 기록한 뒤 `requestId`와 `status`를 반환한다. `GET /service/batch/api/gateway/status/{requestId}`에서 실행 상태를 조회할 수 있다. 같은 작업의 같은 `runKey`는 기존 접수를 가리키며, 다른 파라미터로 같은 키를 보내면 `409`다. `runKey`를 전달하는 스케줄러를 두 대 운영할 경우 같은 시간대 설정을 사용한다.
+
+`QUEUED`는 워커 재기동 후에도 실행된다. `RUNNING` 상태에서 연결이 끊겨 실행 여부가 불명확해지면 `REVIEW`로 이동한다. 구매와 Mattermost 발송 결과가 불명확한 경우에는 사이트 구매 이력이나 실제 채널 게시물을 확인한 뒤 상태를 정리한다. `REVIEW`는 자동 재실행 대상에서 제외한다. 구매 중복 방지는 복권 종류별로 서울 시간 ISO 주차에 한 건을 허용한다.
+
+게이트웨이에서 배치 요청을 받을 수 있는지는 내부 `GET /server/cloud/health/batch`에서 확인한다. 이 엔드포인트는 사용 가능한 운영 워커와 백업 워커가 모두 없으면 `503`을 반환한다. 게이트웨이 공통 헬스는 프로세스 상태와 배치 상세 상태를 함께 보여준다.
+
+네이버 뉴스는 마지막 완료 지점 앞 2분부터 요청해 늦게 도착한 기사와 겹치는 구간을 다시 확인한다. 최대 한 시간까지 따라잡고, 첫 실행이나 체크포인트 기능을 쓰지 않는 환경은 최근 15분 구간을 사용한다. 네이버 페이지 한도로 구간을 다 읽지 못하면 체크포인트를 전진시키지 않고 로그를 남긴다.
+
+네이버 수집은 기존 `insNewsJob`으로 매분 실행한다. 해외 피드는 `insRssNewsJob`으로 5분마다 최근 6시간 기사를 수집한다. 두 작업은 각각 실행 상태를 기록하고, `NEWS`에 기사를 쓰는 트랜잭션에서 링크 중복을 다시 확인한다. 해외 RSS 일부가 실패해도 다른 피드를 계속 처리하며, 읽은 피드가 하나도 없으면 해외 RSS 작업이 실패한다. 새 작업을 등록하는 두 `service-batch` 워커를 먼저 갱신하고, 이어서 `server-batch`의 새 스케줄을 배포한다.

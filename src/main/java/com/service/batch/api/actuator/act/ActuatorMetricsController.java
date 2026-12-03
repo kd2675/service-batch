@@ -1,8 +1,11 @@
 package com.service.batch.api.actuator.act;
 
+import com.service.batch.api.batch.biz.BatchApiService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,6 +30,13 @@ public class ActuatorMetricsController {
     
     @Autowired
     private MeterRegistry meterRegistry;
+
+    @Autowired
+    private BatchApiService batchApiService;
+
+    @Autowired
+    @Qualifier("asyncTaskExecutor")
+    private ThreadPoolTaskExecutor asyncExecutor;
     
     private String instanceId;
     
@@ -61,7 +71,7 @@ public class ActuatorMetricsController {
             metrics.put("maxMemory", getMaxMemory());
             metrics.put("usedMemory", getUsedMemory());
             
-            // 배치 관련 정보 (추후 구현)
+            // Local execution and in-process queue metrics; durable intake is shared across workers.
             metrics.put("activeJobs", getActiveBatchJobs());
             metrics.put("queueSize", getBatchQueueSize());
             
@@ -288,16 +298,14 @@ public class ActuatorMetricsController {
      * 현재 실행 중인 배치 작업 수 (추후 구현)
      */
     private int getActiveBatchJobs() {
-        // TODO: 실제 배치 작업 관리자와 연동 필요
-        return 0;
+        return batchApiService.activeExecutions();
     }
     
     /**
      * 배치 작업 대기 큐 크기 (추후 구현)
      */
     private int getBatchQueueSize() {
-        // TODO: 실제 큐 관리자와 연동 필요
-        return 0;
+        return asyncExecutor.getThreadPoolExecutor().getQueue().size();
     }
     
     /**
@@ -352,7 +360,10 @@ public class ActuatorMetricsController {
                       (normalizedResponse * responseWeight) +
                       (normalizedSystem * systemWeight);
         
-        return Math.round(score * 100.0) / 100.0;
+        int activeJobs = (Integer) metrics.getOrDefault("activeJobs", 0);
+        int queued = (Integer) metrics.getOrDefault("queueSize", 0);
+        double workerLoad = Math.min(100.0, 55.0 * activeJobs + 10.0 * queued);
+        return Math.round((score * 0.65 + workerLoad * 0.35) * 100.0) / 100.0;
     }
     
     /**

@@ -1,13 +1,120 @@
 package com.service.batch;
 
+import com.service.batch.cron.writer.NewsWriter;
+import com.service.batch.database.batch.MySqlNamedLock;
+import com.service.batch.database.crawling.entity.NewsEntity;
+import com.service.batch.database.crawling.repository.NewsREP;
 import org.junit.jupiter.api.Test;
+import org.springframework.batch.core.JobExecution;
+import org.springframework.batch.core.StepExecution;
+import org.springframework.batch.core.configuration.JobRegistry;
+import org.springframework.batch.core.scope.context.JobSynchronizationManager;
+import org.springframework.batch.core.scope.context.StepSynchronizationManager;
+import org.springframework.batch.core.job.SimpleJob;
+import org.springframework.batch.item.Chunk;
+import org.springframework.batch.item.ItemWriter;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-//@ActiveProfiles("test")
-@SpringBootTest
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.Mockito.verify;
+
+@ActiveProfiles("test")
+@SpringBootTest(properties = {"batch.dispatch.enabled=false", "news.search.enabled=false"})
+@Import(ServiceBatchApplicationTest.LocalSchemas.class)
 class ServiceBatchApplicationTest {
+    @Autowired
+    private JobRegistry jobs;
+    @Autowired
+    private NewsREP news;
+    @Autowired
+    @Qualifier(NewsWriter.NEW_ARTICLE_WRITER)
+    private ItemWriter<NewsEntity> articles;
+    @Autowired
+    @Qualifier("crawlingTransactionManager")
+    private PlatformTransactionManager crawlingTransaction;
+    @MockBean
+    private MySqlNamedLock namedLock;
+
+    @DynamicPropertySource
+    static void localDataSources(DynamicPropertyRegistry properties) {
+        String namespace = "service-batch-context-" + UUID.randomUUID();
+        for (String database : List.of("batch", "crawling", "log", "pub")) {
+            String url = "jdbc:h2:mem:" + namespace + "-" + database + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
+            for (String role : List.of("master", "slave1")) {
+                String prefix = "database.datasource." + database + "." + role;
+                properties.add(prefix + ".url", () -> url);
+                properties.add(prefix + ".username", () -> "sa");
+                properties.add(prefix + ".password", () -> "");
+                properties.add(prefix + ".driver-class-name", () -> "org.h2.Driver");
+                properties.add(prefix + ".configure.maximum-pool-size", () -> 2);
+            }
+        }
+    }
+
     @Test
-    void contextLoads() {
+    void registersIndependentNewsCollectionJobs() throws Exception {
+        JobSynchronizationManager.register(new JobExecution(1L));
+        try {
+            assertThat(((SimpleJob) jobs.getJob("insNewsJob")).getStepNames()).containsExactly("insNewsStep");
+            assertThat(((SimpleJob) jobs.getJob("insRssNewsJob")).getStepNames()).containsExactly("insRssNewsStep");
+        } finally {
+            JobSynchronizationManager.release();
+        }
+    }
+
+    @Test
+    void insertWriterKeepsAnExistingArticleAndInsertsNewLinksOnce() throws Exception {
+        NewsEntity existing = news.saveAndFlush(article("https://news.test/old", "original"));
+        NewsEntity duplicate = article(existing.getLink(), "other provider");
+        NewsEntity fresh = article("https://news.test/new", "fresh");
+        StepSynchronizationManager.register(new StepExecution("insRssNewsStep", new JobExecution(2L)));
+        try {
+            new TransactionTemplate(crawlingTransaction).executeWithoutResult(
+                    status -> assertDoesNotThrow(() -> articles.write(new Chunk<>(List.of(duplicate, fresh, fresh)))));
+        } finally {
+            StepSynchronizationManager.release();
+        }
+
+        assertThat(news.findAll()).extracting(NewsEntity::getTitle).containsExactlyInAnyOrder("original", "fresh");
+        verify(namedLock).holdUntilTransactionCompletes("service-batch:news-insert");
+    }
+
+    private static NewsEntity article(String link, String title) {
+        return NewsEntity.builder().link(link).title(title).content(title)
+                .pubDate(LocalDateTime.of(2026, 12, 3, 14, 0)).build();
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class LocalSchemas {
+        @Bean
+        static BeanPostProcessor createIsolatedJpaSchemas() {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessBeforeInitialization(Object bean, String beanName) {
+                    if (bean instanceof LocalContainerEntityManagerFactoryBean factory) {
+                        factory.getJpaPropertyMap().put("hibernate.hbm2ddl.auto", "create-drop");
+                    }
+                    return bean;
+                }
+            };
+        }
     }
 }

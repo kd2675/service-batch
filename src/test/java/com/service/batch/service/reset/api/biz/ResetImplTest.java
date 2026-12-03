@@ -1,5 +1,13 @@
 package com.service.batch.service.reset.api.biz;
 
+import com.service.batch.utils.vo.MattermostChannelVO;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verifyNoInteractions;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.database.batch.entity.ResetPointEntity;
 import com.service.batch.database.batch.repository.ResetPointREP;
@@ -40,12 +48,18 @@ class ResetImplTest {
     @InjectMocks
     private ResetImpl reset;
 
+    @BeforeEach
+    void enableLegacyAutomaticResetInItsTests() {
+        ReflectionTestUtils.setField(reset, "automaticResetEnabled", true);
+    }
+
     @Test
     void resetsWithoutHoldingOneTransactionAcrossMattermostCalls() throws Exception {
         List<ResetPointEntity> points = List.of(point(), point(), point());
         when(resetPointREP.findByResetYnAndPointIdInOrderByCreateDateDesc(eq("n"), anyCollection()))
                 .thenReturn(points);
-        when(mattermostUtil.selectAllChannel(anyString())).thenReturn(ResponseEntity.ok().build());
+        when(mattermostUtil.selectAllChannel(anyString())).thenReturn(ResponseEntity.ok(
+                new MattermostChannelVO(List.of(), Map.of(), null, null, null, null)));
         when(mySqlNamedLock.runIfAcquired(eq("service-batch:mattermost-reset"), any())).thenAnswer(invocation -> {
             Callable<?> action = invocation.getArgument(1);
             action.call();
@@ -66,6 +80,30 @@ class ResetImplTest {
         reset.mattermostDelReset();
 
         verify(resetPointREP, never()).findByResetYnAndPointIdInOrderByCreateDateDesc(anyString(), anyCollection());
+    }
+
+    @Test
+    void disabledResetDoesNotAcquireALockOrCallMattermost() {
+        ReflectionTestUtils.setField(reset, "automaticResetEnabled", false);
+        reset.mattermostDelReset();
+        verifyNoInteractions(mySqlNamedLock, mattermostUtil, resetPointREP, mattermostSentREP);
+    }
+
+    @Test
+    void failedChannelReadDoesNotMarkTheResetComplete() throws Exception {
+        List<ResetPointEntity> points = List.of(point(), point(), point());
+        when(resetPointREP.findByResetYnAndPointIdInOrderByCreateDateDesc(eq("n"), anyCollection())).thenReturn(points);
+        when(mattermostUtil.selectAllChannel(anyString())).thenThrow(new IllegalStateException("Mattermost down"));
+        when(mySqlNamedLock.runIfAcquired(eq("service-batch:mattermost-reset"), any())).thenAnswer(invocation -> {
+            Callable<?> action = invocation.getArgument(1);
+            action.call();
+            return true;
+        });
+
+        assertThatThrownBy(reset::mattermostDelReset).isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(mattermostSentREP);
+        verify(resetPointREP, never()).saveAll(any());
+        assertThat(points).allMatch(point -> "n".equals(point.getResetYn()));
     }
 
     private static ResetPointEntity point() {

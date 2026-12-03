@@ -1,4 +1,4 @@
-FROM gradle:8.7-jdk21 as builder
+FROM gradle:8.7-jdk21 AS builder
 WORKDIR /build
 
 # 🔥 더 세밀한 의존성 캐싱 (서브프로젝트별)
@@ -13,41 +13,45 @@ RUN gradle :service-batch:dependencies --no-daemon
 COPY common-core/ /build/common-core/
 COPY common-database/ /build/common-database/
 COPY common-log/ /build/common-log/
-COPY service-batch/ /build/service-batch/
+COPY service-batch/src/ /build/service-batch/src/
 
 # 빌드 (기존과 동일)
-RUN gradle :service-batch:clean :service-batch:build --no-daemon --parallel
+RUN set -eu; \
+    gradle :service-batch:clean :service-batch:build --no-daemon --parallel; \
+    artifact="$(find /build/service-batch/build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' -print)"; \
+    test -f "$artifact"; \
+    cp "$artifact" /build/service-batch.jar
 
-FROM eclipse-temurin:21-jdk-jammy
+FROM eclipse-temurin:21-jdk-jammy AS runtime
 WORKDIR /app
 
-#RUN apt -y install curl
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl unzip fonts-liberation \
+        libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 \
+        libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libgtk-3-0 \
+        libnspr4 libnss3 libpango-1.0-0 libx11-xcb1 libxcomposite1 \
+        libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 libxshmfence1 libxss1 \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN apt-get update
+# Chrome for Testing ships a matching browser and driver from the same release.
+ARG CHROME_VERSION=158.0.8127.107
+RUN set -eu; \
+    test "$(dpkg --print-architecture)" = amd64; \
+    base_url="https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64"; \
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 180 "$base_url/chrome-linux64.zip" -o /tmp/chrome.zip; \
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 180 "$base_url/chromedriver-linux64.zip" -o /tmp/chromedriver.zip; \
+    unzip -q /tmp/chrome.zip -d /opt; \
+    unzip -q /tmp/chromedriver.zip -d /tmp; \
+    ln -s /opt/chrome-linux64/chrome /usr/bin/google-chrome; \
+    install -m 0755 /tmp/chromedriver-linux64/chromedriver /usr/local/bin/chromedriver; \
+    ln -s /usr/local/bin/chromedriver /app/chromedriver; \
+    test "$(google-chrome --version | awk '{print $NF}')" = "$CHROME_VERSION"; \
+    test "$(chromedriver --version | awk '{print $2}')" = "$CHROME_VERSION"; \
+    rm -rf /tmp/chrome.zip /tmp/chromedriver.zip /tmp/chromedriver-linux64
 
-RUN apt-get install -y curl
+FROM runtime
+COPY --from=builder /build/service-batch.jar ./app.jar
+ENV USE_PROFILE=dev
 
-RUN apt-get install -y wget
-
-RUN apt-get install -y unzip
-
-ENV	CHROME_VERSION 114.0.5735.90-1
-ENV	CHROME_DRIVER_VERSION 114.0.5735.90
-
-#RUN wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-
-#RUN apt-get -y install ./google-chrome-stable_current_amd64.deb
-
-RUN wget https://mirror.cs.uchicago.edu/google-chrome/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb
-RUN apt-get install -y ./google-chrome-stable_${CHROME_VERSION}_amd64.deb
-
-RUN wget https://chromedriver.storage.googleapis.com/${CHROME_DRIVER_VERSION}/chromedriver_linux64.zip
-RUN unzip chromedriver_linux64.zip
-
-#RUN wget -O /tmp/chromedriver.zip https://chromedriver.storage.googleapis.com/` curl -sS chromedriver.storage.googleapis.com/${CHROME_DRIVER_VERSION}`/chromedriver_linux64.zip
-#RUN unzip /tmp/chromedriver.zip chromedriver -d /usr/bin
-
-COPY --from=builder /build/service-batch/build/libs/*.jar ./app.jar
-ENV	USE_PROFILE dev
-
-ENTRYPOINT ["java", "-Dspring.profiles.active=${USE_PROFILE}", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-Dwebdriver.chrome.driver=/usr/local/bin/chromedriver", "-Dspring.profiles.active=${USE_PROFILE}", "-jar", "/app/app.jar"]

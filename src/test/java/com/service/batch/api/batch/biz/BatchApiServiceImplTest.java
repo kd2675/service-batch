@@ -102,6 +102,19 @@ class BatchApiServiceImplTest {
     }
 
     @Test
+    void launcherReturningFailedStatusCannotBeReportedAsCompleted() throws Exception {
+        BatchExecuteRequest request = BatchExecuteRequest.builder().jobType("regularJob").build();
+        Job job = org.mockito.Mockito.mock(Job.class);
+        JobExecution execution = org.mockito.Mockito.mock(JobExecution.class);
+        when(jobRegistry.getJob("regularJob")).thenReturn(job);
+        when(jobLauncher.run(eq(job), any(JobParameters.class))).thenReturn(execution);
+        when(execution.getStatus()).thenReturn(BatchStatus.FAILED);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.execute(request))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("FAILED");
+    }
+
+    @Test
     void asyncRequestSkipsBeforeItCanQueueWhenLockIsHeld() throws Exception {
         BatchExecuteRequest request = BatchExecuteRequest.insNewsJob();
         when(jobRegistry.getJob("insNewsJob")).thenReturn(org.mockito.Mockito.mock(Job.class));

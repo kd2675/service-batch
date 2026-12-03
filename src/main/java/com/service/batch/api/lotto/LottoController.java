@@ -1,5 +1,6 @@
 package com.service.batch.api.lotto;
 
+import com.service.batch.api.batch.biz.BatchRequestConflictException;
 import com.service.batch.service.lotto.biz.LottoService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +58,8 @@ public class LottoController {
             lottoService.buy();
             return ResponseEntity.ok()
                     .body(new ApiResponse("SUCCESS", "로또 구매가 완료되었습니다"));
+        } catch (BatchRequestConflictException e) {
+            return ResponseEntity.status(409).body(new ApiResponse("REVIEW", e.getMessage()));
         } catch (Exception e) {
             log.error("❌ 로또 구매 실패", e);
             return ResponseEntity.internalServerError()
@@ -76,6 +79,8 @@ public class LottoController {
             lottoService.buyPension();
             return ResponseEntity.ok()
                     .body(new ApiResponse("SUCCESS", "연금복권720+ 구매가 완료되었습니다"));
+        } catch (BatchRequestConflictException e) {
+            return ResponseEntity.status(409).body(new ApiResponse("REVIEW", e.getMessage()));
         } catch (Exception e) {
             log.error("❌ 연금복권720+ 구매 실패", e);
             return ResponseEntity.internalServerError()

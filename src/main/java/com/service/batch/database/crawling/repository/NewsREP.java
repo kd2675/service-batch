@@ -30,6 +30,9 @@ public interface NewsREP extends JpaRepository<NewsEntity, Long> {
     @Query("select distinct n.link from NewsEntity n where n.link in :links")
     List<String> findExistingLinks(@NonNull @Param("links") Collection<String> links);
 
+    @Query(value = "SELECT link FROM NEWS WHERE link IN (:links) FOR UPDATE", nativeQuery = true)
+    List<String> findExistingLinksForUpdate(@NonNull @Param("links") Collection<String> links);
+
     Page<NewsEntity> findAll(Specification<NewsEntity> spec, Pageable pageable);
 
     @Query(value = "SELECT * FROM news " +

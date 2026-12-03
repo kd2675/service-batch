@@ -1,5 +1,6 @@
 package com.service.batch.service.lotto.biz;
 
+import com.service.batch.api.batch.dispatch.BatchPurchaseGuard;
 import com.service.batch.utils.MattermostUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -7,6 +8,7 @@ import org.openqa.selenium.By;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -20,7 +22,8 @@ class PensionLotteryCheckServiceTest {
     private final MattermostUtil messages = mock(MattermostUtil.class);
     private final PensionLotteryCheck checker = mock(PensionLotteryCheck.class);
     private final PensionLotteryPurchase purchase = mock(PensionLotteryPurchase.class);
-    private final LottoServiceImpl service = spy(new LottoServiceImpl(messages, purchase, checker));
+    private final LottoServiceImpl service = spy(new LottoServiceImpl(messages, purchase, checker,
+            new StaticListableBeanFactory().getBeanProvider(BatchPurchaseGuard.class)));
 
     @BeforeEach
     void setUp() {

@@ -1,6 +1,9 @@
 package com.service.batch.database.batch;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -91,6 +94,36 @@ class MySqlNamedLockTest {
         assertThat(ran).isTrue();
         verify(releaseStatement).executeQuery();
         verify(connection).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void holdsTheNewsInsertLockUntilCommitOrRollback(int completion) throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement acquire = mock(PreparedStatement.class);
+        PreparedStatement release = mock(PreparedStatement.class);
+        ResultSet acquireResult = result(1);
+        ResultSet releaseResult = result(1);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement("SELECT GET_LOCK(?, 5)")).thenReturn(acquire);
+        when(connection.prepareStatement("SELECT RELEASE_LOCK(?)")).thenReturn(release);
+        when(acquire.executeQuery()).thenReturn(acquireResult);
+        when(release.executeQuery()).thenReturn(releaseResult);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            new MySqlNamedLock(dataSource).holdUntilTransactionCompletes("service-batch:news-insert");
+            verify(connection, never()).close();
+            verify(release, never()).executeQuery();
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).hasSize(1);
+            TransactionSynchronizationManager.getSynchronizations().getFirst().afterCompletion(completion);
+            verify(release).executeQuery();
+            verify(connection).close();
+        } finally {
+            TransactionSynchronizationManager.clear();
+        }
     }
 
     private static ResultSet result(int value) throws Exception {

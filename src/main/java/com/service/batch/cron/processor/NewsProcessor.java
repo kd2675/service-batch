@@ -1,15 +1,13 @@
 package com.service.batch.cron.processor;
 
 import com.service.batch.cron.common.BasicProcessor;
+import com.service.batch.cron.reader.NewsReader;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
 import com.service.batch.service.news.api.vo.RssNewsItemVO;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 
 @Configuration
 public class NewsProcessor {
@@ -29,7 +27,7 @@ public class NewsProcessor {
                         .title(item.getTitle())
                         .content(item.getDescription())
                         .link(item.getLink())
-                        .pubDate(LocalDateTime.parse(item.getPubDate(), DateTimeFormatter.RFC_1123_DATE_TIME))
+                        .pubDate(NewsReader.naverPublicationTime(item.getPubDate()))
                         .build();
 
                 return newsEntity;

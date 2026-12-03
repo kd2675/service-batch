@@ -1,4 +1,9 @@
+server:
+  shutdown: graceful
+
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 35s
   application:
     name: service-batch
   profiles:
@@ -74,6 +79,13 @@ lotto:
 sport:
   username: ${SPORTS_USERNAME:}
   password: ${SPORTS_PASSWORD:}
+
+batch:
+  dispatch:
+    enabled: ${BATCH_DURABLE_DISPATCH_ENABLED:false}
+
+mattermost:
+  automatic-channel-reset-enabled: ${MATTERMOST_AUTOMATIC_CHANNEL_RESET_ENABLED:false}
 
 news:
   search:

@@ -1,5 +1,7 @@
 package com.service.batch.service.lotto.biz;
 
+import com.service.batch.api.batch.dispatch.BatchPurchaseGuard;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import com.service.batch.utils.MattermostUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -27,7 +29,8 @@ class PensionLotteryLiveTest {
     void logsInWithExistingConfigurationAndChecksRealPurchases() throws Exception {
         MattermostUtil messages = mock(MattermostUtil.class);
         PensionLotteryCheck checker = spy(new PensionLotteryCheck());
-        LottoServiceImpl service = new LottoServiceImpl(messages, mock(PensionLotteryPurchase.class), checker);
+        LottoServiceImpl service = new LottoServiceImpl(messages, mock(PensionLotteryPurchase.class), checker,
+                new StaticListableBeanFactory().getBeanProvider(BatchPurchaseGuard.class));
         YamlPropertiesFactoryBean yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new ClassPathResource("application.yml"));
         Properties properties = yaml.getObject();

@@ -17,6 +17,7 @@ import org.example.core.request.BatchServiceRequest;
 import org.springframework.batch.core.JobParameters;
 import org.springframework.batch.core.JobParametersBuilder;
 import org.springframework.batch.core.JobExecution;
+import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.JobParametersInvalidException;
 import org.springframework.batch.core.configuration.JobRegistry;
 import org.springframework.batch.core.launch.JobLauncher;
@@ -29,9 +30,11 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
 @RequiredArgsConstructor
@@ -40,6 +43,7 @@ public class BatchApiServiceImpl implements BatchApiService{
     private static final String LOCK_PREFIX = "service-batch:";
     private static final Set<String> SINGLE_INSTANCE_JOB_TYPES = Set.of(
             NewsJob.INS_NEWS_JOB,
+            NewsJob.INS_RSS_NEWS_JOB,
             NewsJob.SEND_NEWS_FLASH_JOB,
             NewsJob.DEL_NEWS_JOB
     );
@@ -67,6 +71,12 @@ public class BatchApiServiceImpl implements BatchApiService{
     private final MattermostResetState mattermostResetState;
     @Qualifier("asyncTaskExecutor")
     private final Executor asyncTaskExecutor;
+    private final AtomicInteger running = new AtomicInteger();
+
+    @Override
+    public int activeExecutions() {
+        return running.get();
+    }
 
     @Override
     public void validateExecuteRequest(BatchExecuteRequest request) throws NoSuchJobException {
@@ -85,6 +95,11 @@ public class BatchApiServiceImpl implements BatchApiService{
 
         if (!SERVICE_JOB_TYPES.contains(request.getJobType())) {
             throw new IllegalArgumentException("Unsupported service jobType: " + request.getJobType());
+        }
+        if ("beforeCheckJangsung".equals(request.getJobType())) {
+            for (String name : List.of("year", "month", "day", "st")) {
+                requiredParameter(request.getParameters(), name);
+            }
         }
     }
 
@@ -117,10 +132,20 @@ public class BatchApiServiceImpl implements BatchApiService{
 
     @Override
     public BatchExecutionResult execute(BatchExecuteRequest request) throws Exception{
-        return setExecute(request);
+        return executeWithParameters(request, getJobParameters(), false);
     }
 
-    private BatchExecutionResult setExecute(BatchExecuteRequest request) throws JobExecutionAlreadyRunningException, JobRestartException, JobInstanceAlreadyCompleteException, JobParametersInvalidException, NoSuchJobException {
+    @Override
+    public BatchExecutionResult executePersisted(BatchExecuteRequest request, String dispatchId) throws Exception {
+        JobParametersBuilder parameters = new JobParametersBuilder().addString("dispatch.id", dispatchId);
+        if (request.getRequestTime() != null) {
+            parameters.addLocalDateTime("scheduled.at", request.getRequestTime(), false);
+        }
+        return executeWithParameters(request, parameters.toJobParameters(), true);
+    }
+
+    private BatchExecutionResult executeWithParameters(BatchExecuteRequest request, JobParameters parameters,
+                                                       boolean requireLock) throws Exception {
         validateExecuteRequest(request);
         log.info("Batch execute request: {}", request);
 
@@ -130,24 +155,17 @@ public class BatchApiServiceImpl implements BatchApiService{
             return skipResult;
         }
 
-        if (!SINGLE_INSTANCE_JOB_TYPES.contains(jobType)) {
-            launch(jobType);
+        if (!requireLock && !SINGLE_INSTANCE_JOB_TYPES.contains(jobType)) {
+            launch(jobType, parameters);
             return BatchExecutionResult.COMPLETED;
         }
 
-        try {
-            if (!mySqlNamedLock.runIfAcquired(LOCK_PREFIX + jobType, () -> {
-                launch(jobType);
-                return null;
-            })) {
-                log.info("Batch execution skipped because it is already running: {}", jobType);
-                return BatchExecutionResult.SKIPPED_ALREADY_RUNNING;
-            }
-        } catch (JobExecutionAlreadyRunningException | JobRestartException |
-                 JobInstanceAlreadyCompleteException | JobParametersInvalidException | NoSuchJobException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException("Batch execution lock failed: " + jobType, e);
+        if (!mySqlNamedLock.runIfAcquired(LOCK_PREFIX + jobType, () -> {
+            launch(jobType, parameters);
+            return null;
+        })) {
+            log.info("Batch execution skipped because it is already running: {}", jobType);
+            return BatchExecutionResult.SKIPPED_ALREADY_RUNNING;
         }
 
         return BatchExecutionResult.COMPLETED;
@@ -172,9 +190,23 @@ public class BatchApiServiceImpl implements BatchApiService{
 
     private void launch(String jobType) throws JobExecutionAlreadyRunningException, JobRestartException,
             JobInstanceAlreadyCompleteException, JobParametersInvalidException, NoSuchJobException {
-        JobExecution execution = jobLauncher.run(jobRegistry.getJob(jobType), getJobParameters());
+        launch(jobType, getJobParameters());
+    }
+
+    private void launch(String jobType, JobParameters parameters) throws JobExecutionAlreadyRunningException, JobRestartException,
+            JobInstanceAlreadyCompleteException, JobParametersInvalidException, NoSuchJobException {
+        JobExecution execution;
+        running.incrementAndGet();
+        try {
+            execution = jobLauncher.run(jobRegistry.getJob(jobType), parameters);
+        } finally {
+            running.decrementAndGet();
+        }
         log.info("Batch execution finished: jobType={}, executionId={}, status={}",
                 jobType, execution.getId(), execution.getStatus());
+        if (execution.getStatus() != BatchStatus.COMPLETED) {
+            throw new IllegalStateException("Batch " + execution.getId() + " finished with " + execution.getStatus());
+        }
     }
 
     @Override
@@ -191,28 +223,32 @@ public class BatchApiServiceImpl implements BatchApiService{
     private void setService(BatchServiceRequest request) {
         validateServiceRequest(request);
         log.info("Batch service request: {}", request);
-
-        switch (request.getJobType()) {
-            case "account" -> lottoService.account();
-            case "check" -> lottoService.check();
-            case "buy" -> lottoService.buy();
-            case "buyPension" -> lottoService.buyPension();
-            case "checkPension" -> lottoService.checkPension();
-            case "reset" -> reset.mattermostDelReset();
-            case "saveCoinDataBTC" -> insCoinService.saveCoinDataBTC();
-            case "logCacheStats" -> stockService.logCacheStats();
-            case "beforeCheckJangsung" -> reserveSportSVC.beforeCheckJangsung(
-                    requiredParameter(request.getParameters(), "year"),
-                    requiredParameter(request.getParameters(), "month"),
-                    requiredParameter(request.getParameters(), "day"),
-                    requiredParameter(request.getParameters(), "st")
-            );
-            default -> throw new IllegalArgumentException("Unsupported service jobType: " + request.getJobType());
+        running.incrementAndGet();
+        try {
+            switch (request.getJobType()) {
+                case "account" -> lottoService.account();
+                case "check" -> lottoService.check();
+                case "buy" -> lottoService.buy();
+                case "buyPension" -> lottoService.buyPension();
+                case "checkPension" -> lottoService.checkPension();
+                case "reset" -> reset.mattermostDelReset();
+                case "saveCoinDataBTC" -> insCoinService.saveCoinDataBTC();
+                case "logCacheStats" -> stockService.logCacheStats();
+                case "beforeCheckJangsung" -> reserveSportSVC.beforeCheckJangsung(
+                        requiredParameter(request.getParameters(), "year"),
+                        requiredParameter(request.getParameters(), "month"),
+                        requiredParameter(request.getParameters(), "day"),
+                        requiredParameter(request.getParameters(), "st")
+                );
+                default -> throw new IllegalArgumentException("Unsupported service jobType: " + request.getJobType());
+            }
+        } finally {
+            running.decrementAndGet();
         }
     }
 
     private String requiredParameter(Map<String, Object> parameters, String name) {
-        if (parameters == null || parameters.get(name) == null) {
+        if (parameters == null || parameters.get(name) == null || !StringUtils.hasText(parameters.get(name).toString())) {
             throw new IllegalArgumentException("Missing service parameter: " + name);
         }
         return parameters.get(name).toString();

@@ -1,5 +1,6 @@
 package com.service.batch.service.lotto.biz;
 
+import com.service.batch.api.batch.dispatch.BatchPurchaseGuard;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.MattermostUtil;
 import lombok.RequiredArgsConstructor;
@@ -11,6 +12,7 @@ import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.Select;
 import org.openqa.selenium.support.ui.WebDriverWait;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -32,6 +34,7 @@ public class LottoServiceImpl implements LottoService {
     private final MattermostUtil mattermostUtil;
     private final PensionLotteryPurchase pensionLotteryPurchase;
     private final PensionLotteryCheck pensionLotteryCheck;
+    private final ObjectProvider<BatchPurchaseGuard> purchaseGuardProvider;
 
     @Value("${lotto.username:}")
     private String lottoUsername;
@@ -58,6 +61,10 @@ public class LottoServiceImpl implements LottoService {
 
     @Override
     public void buy() {
+        executePurchase("buy", this::buyLotto);
+    }
+
+    private void buyLotto() {
         WebDriver driver = createWebDriver();
         WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
 
@@ -79,6 +86,10 @@ public class LottoServiceImpl implements LottoService {
 
     @Override
     public void buyPension() {
+        executePurchase("buyPension", this::buyPensionLotto);
+    }
+
+    private void buyPensionLotto() {
         WebDriver driver = createWebDriver();
         WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
 
@@ -94,6 +105,15 @@ public class LottoServiceImpl implements LottoService {
             throw asRuntimeException("연금복권720+ 구매 또는 영수증 검증 실패", e);
         } finally {
             driver.quit();
+        }
+    }
+
+    private void executePurchase(String jobType, Runnable purchase) {
+        BatchPurchaseGuard guard = purchaseGuardProvider.getIfAvailable();
+        if (guard == null) {
+            purchase.run();
+        } else {
+            guard.execute(jobType, purchase);
         }
     }
 

@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -30,11 +32,7 @@ public class MySqlNamedLock {
                 action.call();
                 return true;
             } finally {
-                try {
-                    execute(connection, "SELECT RELEASE_LOCK(?)", lockName);
-                } catch (SQLException e) {
-                    log.warn("MySQL named lock release failed: {}", lockName, e);
-                }
+                release(connection, lockName);
             }
         }
     }
@@ -68,13 +66,55 @@ public class MySqlNamedLock {
         }
     }
 
+    public void holdUntilTransactionCompletes(String lockName) throws SQLException {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("A transaction is required for the named lock");
+        }
+
+        Connection connection = dataSource.getConnection();
+        boolean acquired = false;
+        try {
+            acquired = execute(connection, "SELECT GET_LOCK(?, 5)", lockName);
+            if (!acquired) {
+                throw new SQLException("Timed out waiting for the news insert lock");
+            }
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    releaseAndClose(connection, lockName);
+                }
+            });
+        } catch (SQLException | RuntimeException failure) {
+            if (acquired) {
+                releaseAndClose(connection, lockName);
+            } else {
+                close(connection, lockName);
+            }
+            throw failure;
+        }
+    }
+
     private void releaseAndClose(Connection connection, String lockName) {
         try {
-            execute(connection, "SELECT RELEASE_LOCK(?)", lockName);
-        } catch (SQLException e) {
-            log.warn("MySQL named lock release failed: {}", lockName, e);
+            release(connection, lockName);
         } finally {
             close(connection, lockName);
+        }
+    }
+
+    private void release(Connection connection, String lockName) {
+        try {
+            if (!execute(connection, "SELECT RELEASE_LOCK(?)", lockName)) {
+                throw new SQLException("The MySQL session no longer owns the named lock");
+            }
+        } catch (SQLException e) {
+            log.warn("MySQL named lock release failed: {}", lockName, e);
+            try {
+                connection.abort(Runnable::run);
+            } catch (SQLException abortError) {
+                log.error("Could not close the physical lock connection: {}", lockName, abortError);
+            }
         }
     }
 
@@ -90,7 +130,14 @@ public class MySqlNamedLock {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, lockName);
             try (ResultSet resultSet = statement.executeQuery()) {
-                return resultSet.next() && resultSet.getInt(1) == 1;
+                if (!resultSet.next()) {
+                    throw new SQLException("MySQL lock query returned no row");
+                }
+                int result = resultSet.getInt(1);
+                if (resultSet.wasNull()) {
+                    throw new SQLException("MySQL lock query returned NULL");
+                }
+                return result == 1;
             }
         }
     }

@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class NewsJob {
     public static final String INS_NEWS_JOB = "insNewsJob";
+    public static final String INS_RSS_NEWS_JOB = "insRssNewsJob";
     public static final String SEND_NEWS_JOB = "sendNewsJob";
     public static final String SEND_NEWS_FLASH_JOB = "sendNewsFlashJob";
     public static final String SEND_NEWS_MARKETING_JOB = "sendNewsMarketingJob";
@@ -21,12 +22,17 @@ public class NewsJob {
     @Bean(name = INS_NEWS_JOB)
     public Job insNewsJob(
             JobRepository jobRepository,
-            @Qualifier(NewsStep.INS_NEWS_STEP) Step step,
-            @Qualifier(NewsStep.INS_RSS_NEWS_STEP) Step rssStep
+            @Qualifier(NewsStep.INS_NEWS_STEP) Step step
     ) {
         return new JobBuilder(INS_NEWS_JOB, jobRepository)
                 .start(step)
-                .next(rssStep)
+                .build();
+    }
+
+    @Bean(name = INS_RSS_NEWS_JOB)
+    public Job insRssNewsJob(JobRepository jobRepository, @Qualifier(NewsStep.INS_RSS_NEWS_STEP) Step step) {
+        return new JobBuilder(INS_RSS_NEWS_JOB, jobRepository)
+                .start(step)
                 .build();
     }
 

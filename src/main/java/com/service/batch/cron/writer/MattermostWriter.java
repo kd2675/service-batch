@@ -7,15 +7,15 @@ import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
 import com.service.batch.utils.MattermostUtil;
-import com.service.batch.utils.vo.MattermostPostVO;
+import com.service.batch.utils.enums.ChannelEnum;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.item.Chunk;
 import org.springframework.batch.item.ItemWriter;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.ResponseEntity;
 
 import java.text.NumberFormat;
 import java.time.format.DateTimeFormatter;
@@ -48,6 +48,7 @@ public class MattermostWriter {
 
     private final MattermostSentREP mattermostSentREP;
     private final MattermostUtil mattermostUtil;
+    private final ObjectProvider<MattermostOutbox> outboxes;
 
     @Bean(name = SEND_NEWS_AND_SAVE_MATTERMOST_SENT)
     @StepScope
@@ -55,7 +56,7 @@ public class MattermostWriter {
         return new BasicWriter<NewsEntity>() {
             @Override
             public void write(Chunk<? extends NewsEntity> chunk) throws Exception {
-                saveMattermostSent(mattermostUtil.sendNewsChannel(convertNewsMattermostMessage(chunk)), "news");
+                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_NEWS, "news", convertNewsMattermostMessage(chunk));
             }
         };
     }
@@ -66,7 +67,7 @@ public class MattermostWriter {
         return new BasicWriter<NewsEntity>() {
             @Override
             public void write(Chunk<? extends NewsEntity> chunk) throws Exception {
-                saveMattermostSent(mattermostUtil.sendNewsFlashChannel(convertNewsMattermostMessage(chunk)), "news");
+                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_NEWS_FLASH, "news", convertNewsMattermostMessage(chunk));
             }
         };
     }
@@ -77,7 +78,7 @@ public class MattermostWriter {
         return new BasicWriter<NewsEntity>() {
             @Override
             public void write(Chunk<? extends NewsEntity> chunk) throws Exception {
-                saveMattermostSent(mattermostUtil.sendNewsMarketingChannel(convertNewsMattermostMessage(chunk)), "news");
+                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_NEWS_MARKETING, "news", convertNewsMattermostMessage(chunk));
             }
         };
     }
@@ -88,7 +89,7 @@ public class MattermostWriter {
         return new BasicWriter<NewsEntity>() {
             @Override
             public void write(Chunk<? extends NewsEntity> chunk) throws Exception {
-                saveMattermostSent(mattermostUtil.sendNewsStockChannel(convertNewsMattermostMessage(chunk)), "news");
+                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_NEWS_STOCK, "news", convertNewsMattermostMessage(chunk));
             }
         };
     }
@@ -99,7 +100,7 @@ public class MattermostWriter {
         return new BasicWriter<HotdealEntity>() {
             @Override
             public void write(Chunk<? extends HotdealEntity> chunk) throws Exception {
-                saveMattermostSent(mattermostUtil.sendHotdealChannel(convertHotdealMattermostMessage(chunk)), "hotdeal");
+                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL, "hotdeal", convertHotdealMattermostMessage(chunk));
             }
         };
     }
@@ -110,7 +111,7 @@ public class MattermostWriter {
         return new BasicWriter<CoinEntity>() {
             @Override
             public void write(Chunk<? extends CoinEntity> chunk) throws Exception {
-                saveMattermostSent(mattermostUtil.sendCoinChannel(convertCoinMattermostMessageCol(chunk)), "coin");
+                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_COIN, "coin", convertCoinMattermostMessageCol(chunk));
             }
         };
     }
@@ -137,13 +138,16 @@ public class MattermostWriter {
         };
     }
 
-    private void saveMattermostSent(ResponseEntity<MattermostPostVO> response, String category) {
-        if (response == null || response.getBody() == null || response.getBody().getId() == null) {
+    private void sendOrQueue(ChannelEnum channel, String category, String message) {
+        MattermostOutbox outbox = outboxes.getIfAvailable();
+        if (outbox != null) {
+            outbox.enqueue(channel.getValue(), category, message);
             return;
         }
 
+        String id = MattermostOutbox.confirmedPostId(mattermostUtil.send(message, channel.getValue()));
         mattermostSentREP.save(MattermostSentEntity.builder()
-                .sentId(response.getBody().getId())
+                .sentId(id)
                 .category(category)
                 .build()
         );

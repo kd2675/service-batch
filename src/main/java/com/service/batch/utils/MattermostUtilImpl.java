@@ -9,6 +9,7 @@ import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -176,6 +177,9 @@ public class MattermostUtilImpl implements MattermostUtil {
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.DELETE, entity, String.class);
             return response;
         } catch (HttpClientErrorException | HttpServerErrorException e) {
+            if (e.getStatusCode().value() == 404 && isMissingPost(e.getResponseBodyAsString())) {
+                return ResponseEntity.noContent().build();
+            }
             log.error("mattermost delete error -> {}", e.toString());
 
             if (saveResetPoint) {
@@ -187,6 +191,14 @@ public class MattermostUtilImpl implements MattermostUtil {
             }
 
             throw e;
+        }
+    }
+
+    private boolean isMissingPost(String body) {
+        try {
+            return "app.post.get.app_error".equals(new JSONObject(body).optString("id"));
+        } catch (JSONException e) {
+            return false;
         }
     }
 
