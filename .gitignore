@@ -38,3 +38,8 @@ out/
 
 # Project exclude paths
 /logs/
+
+# Local credentials
+/.env
+/.env.*
+!/.env.example

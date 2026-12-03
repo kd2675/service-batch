@@ -33,3 +33,7 @@
 - **JDK 17** 이상
 - **MySQL 8.0** 이상
 - **Gradle 8.x**
+
+## 운영 환경 변수
+
+운영 서버의 `service-batch` 폴더에서 `.env.example`을 참고해 `.env`에 계정값을 설정합니다. `.env`의 권한은 `0600`으로 유지합니다. Docker Compose가 이 파일에서 `LOTTO_USERNAME`과 `LOTTO_PASSWORD`를 읽습니다. 로컬에서 Gradle로 실행할 때는 두 값을 실행 환경변수로 전달합니다.
