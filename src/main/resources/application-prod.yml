@@ -7,3 +7,7 @@ spring:
       retry:
         initial-interval: 1000
         max-attempts: 6
+
+news:
+  search:
+    enabled: ${NEWS_SEARCH_ENABLED:true}
