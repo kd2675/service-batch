@@ -1,5 +1,8 @@
 package com.service.batch.api.batch.biz;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.service.coin.api.biz.ins.InsCoinService;
 import com.service.batch.service.lotto.biz.LottoService;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.JobExecution;
@@ -25,8 +29,10 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -141,5 +147,27 @@ class BatchApiServiceImplTest {
         verify(lottoService).checkPension();
         verify(lottoService, never()).buyPension();
         verify(lottoService, never()).buy();
+    }
+
+    @Test
+    void recordsServiceReturnAndFailureWithoutLoggingParameters() {
+        Logger events = (Logger) LoggerFactory.getLogger("second.operations.batch");
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        events.addAppender(log);
+        var failure = new IllegalStateException("private test detail");
+        doThrow(failure).when(lottoService).checkPension();
+        try {
+            service.service(BatchServiceRequest.saveCoinDataBTC());
+            assertThatThrownBy(() -> service.service(BatchServiceRequest.checkPension())).isSameAs(failure);
+            assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage).satisfiesExactly(
+                    message -> assertThat(message).matches("event=batch_finished job=saveCoinDataBTC result=RETURNED durationMs=[0-9]+"),
+                    message -> assertThat(message).matches("event=batch_finished job=checkPension result=FAILED durationMs=[0-9]+")
+            );
+            assertThat(service.activeExecutions()).isZero();
+        } finally {
+            events.detachAppender(log);
+            log.stop();
+        }
     }
 }

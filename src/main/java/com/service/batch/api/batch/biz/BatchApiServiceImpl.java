@@ -37,6 +37,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
@@ -199,20 +200,24 @@ public class BatchApiServiceImpl implements BatchApiService{
     private void launch(String jobType, JobParameters parameters) throws JobExecutionAlreadyRunningException, JobRestartException,
             JobInstanceAlreadyCompleteException, JobParametersInvalidException, NoSuchJobException {
         JobExecution execution;
+        long started = System.nanoTime();
         running.incrementAndGet();
         try {
             execution = jobLauncher.run(jobRegistry.getJob(jobType), parameters);
+        } catch (Exception failure) {
+            BATCH_EVENTS.info("event=batch_finished job={} result=FAILED durationMs={}",
+                    jobType, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+            throw failure;
         } finally {
             running.decrementAndGet();
         }
         log.info("Batch execution finished: jobType={}, executionId={}, status={}",
                 jobType, execution.getId(), execution.getStatus());
-        if (NewsJob.INS_NEWS_JOB.equals(jobType) || NewsJob.INS_RSS_NEWS_JOB.equals(jobType)) {
-            long durationMs = execution.getStartTime() == null || execution.getEndTime() == null
-                    ? 0 : Math.max(0, Duration.between(execution.getStartTime(), execution.getEndTime()).toMillis());
-            BATCH_EVENTS.info("event=batch_finished job={} result={} executionId={} durationMs={}",
-                    jobType, execution.getStatus(), execution.getId(), durationMs);
-        }
+        long durationMs = execution.getStartTime() == null || execution.getEndTime() == null
+                ? TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                : Math.max(0, Duration.between(execution.getStartTime(), execution.getEndTime()).toMillis());
+        BATCH_EVENTS.info("event=batch_finished job={} result={} executionId={} durationMs={}",
+                jobType, execution.getStatus(), execution.getId(), durationMs);
         if (execution.getStatus() != BatchStatus.COMPLETED) {
             throw new IllegalStateException("Batch " + execution.getId() + " finished with " + execution.getStatus());
         }
@@ -231,10 +236,13 @@ public class BatchApiServiceImpl implements BatchApiService{
 
     private void setService(BatchServiceRequest request) {
         validateServiceRequest(request);
-        log.info("Batch service request: jobType={}", request.getJobType());
+        String jobType = request.getJobType();
+        log.info("Batch service request: jobType={}", jobType);
+        long started = System.nanoTime();
+        String result = "FAILED";
         running.incrementAndGet();
         try {
-            switch (request.getJobType()) {
+            switch (jobType) {
                 case "account" -> lottoService.account();
                 case "check" -> lottoService.check();
                 case "buy" -> lottoService.buy();
@@ -249,10 +257,13 @@ public class BatchApiServiceImpl implements BatchApiService{
                         requiredParameter(request.getParameters(), "day"),
                         requiredParameter(request.getParameters(), "st")
                 );
-                default -> throw new IllegalArgumentException("Unsupported service jobType: " + request.getJobType());
+                default -> throw new IllegalArgumentException("Unsupported service jobType: " + jobType);
             }
+            result = "RETURNED";
         } finally {
             running.decrementAndGet();
+            BATCH_EVENTS.info("event=batch_finished job={} result={} durationMs={}",
+                    jobType, result, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         }
     }
 
