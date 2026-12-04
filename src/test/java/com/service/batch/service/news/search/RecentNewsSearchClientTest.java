@@ -10,6 +10,7 @@ import org.springframework.data.jpa.domain.Specification;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -20,7 +21,7 @@ import static org.mockito.Mockito.*;
 class RecentNewsSearchClientTest {
     @Test
     @SuppressWarnings("unchecked")
-    void readsStandaloneWireResponseAndFallsBackOnUnavailable() throws Exception {
+    void waitsForASlowSearchResponseAndFallsBackOnUnavailable() throws Exception {
         NewsREP repository = mock(NewsREP.class);
         NewsEntity fallback = NewsEntity.builder().id(8L).title("기존 검색").build();
         when(repository.findAll(any(Specification.class), any(Pageable.class)))
@@ -34,18 +35,21 @@ class RecentNewsSearchClientTest {
                     request.sendResponseHeaders(503, -1);
                     return;
                 }
+                Thread.sleep(Duration.ofSeconds(6));
                 byte[] payload = """
                         [{"id":1,"title":"대중 AI 반도체 수출 통제","link":"https://example.org","pubDate":"2026-12-03T10:15:00"}]
                         """.getBytes(StandardCharsets.UTF_8);
                 request.getResponseHeaders().set("Content-Type", "application/json");
                 request.sendResponseHeaders(200, payload.length);
                 request.getResponseBody().write(payload);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         });
         api.start();
         try {
             RecentNewsSearch search = new RecentNewsSearch(repository, true,
-                    "http://127.0.0.1:" + api.getAddress().getPort());
+                    "http://127.0.0.1:" + api.getAddress().getPort(), 14_000);
             assertThat(search.search(RecentNewsQuery.parse("$n 미국이 중국에 AI 칩을 못 팔게 하는 조치")))
                     .singleElement().satisfies(article -> {
                         assertThat(article.getTitle()).isEqualTo("대중 AI 반도체 수출 통제");
