@@ -10,7 +10,6 @@ import jakarta.persistence.EntityManagerFactory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.item.Chunk;
-import org.springframework.batch.item.ItemWriter;
 import org.springframework.batch.item.database.JpaItemWriter;
 import org.springframework.batch.item.database.builder.JpaItemWriterBuilder;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -41,19 +40,22 @@ public class NewsWriter {
 
     @Bean(name = NEW_ARTICLE_WRITER)
     @StepScope
-    public ItemWriter<NewsEntity> newArticleWriter(@Qualifier(JPA_ITEM_WRITER) JpaItemWriter<NewsEntity> delegate) {
-        return chunk -> {
-            if (chunk.isEmpty()) {
-                return;
-            }
-            var articles = new LinkedHashMap<String, NewsEntity>();
-            chunk.forEach(article -> articles.putIfAbsent(article.getLink(), article));
+    public BasicWriter<NewsEntity> newArticleWriter(@Qualifier(JPA_ITEM_WRITER) JpaItemWriter<NewsEntity> delegate) {
+        return new BasicWriter<NewsEntity>() {
+            @Override
+            public void write(Chunk<? extends NewsEntity> chunk) throws Exception {
+                if (chunk.isEmpty()) {
+                    return;
+                }
+                var articles = new LinkedHashMap<String, NewsEntity>();
+                chunk.forEach(article -> articles.putIfAbsent(article.getLink(), article));
 
-            // The collectors run independently. Keep the insert lock through the chunk commit and read current rows.
-            namedLock.holdUntilTransactionCompletes("service-batch:news-insert");
-            newsREP.findExistingLinksForUpdate(articles.keySet()).forEach(articles::remove);
-            if (!articles.isEmpty()) {
-                delegate.write(new Chunk<>(articles.values().stream().toList()));
+                // Both collectors hold this lock through the chunk commit.
+                namedLock.holdUntilTransactionCompletes("service-batch:news-insert");
+                newsREP.findExistingLinksForUpdate(articles.keySet()).forEach(articles::remove);
+                if (!articles.isEmpty()) {
+                    delegate.write(new Chunk<>(articles.values().stream().toList()));
+                }
             }
         };
     }

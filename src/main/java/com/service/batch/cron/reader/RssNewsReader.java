@@ -67,24 +67,31 @@ public class RssNewsReader {
 
     @Bean(name = FIND_RSS_NEWS, destroyMethod = "")
     @StepScope
-    public ItemStreamReader<RssNewsItemVO> findRssNews() {
+    public RssArticleReader findRssNews() {
         var feeds = Stream.concat(
                 Arrays.stream(RssNewsSourceEnum.values()).map(feed -> new Feed(feed.getSource(), feed.getCategory(), feed.getUrl())),
                 Arrays.stream(GoogleNewsRssSourceEnum.values()).map(feed -> new Feed(feed.getSource(), feed.getCategory(), feed.getUrl())))
                 .toList();
-        return new ItemStreamReader<>() {
-            private Iterator<RssNewsItemVO> articles;
+        return new RssArticleReader(feeds);
+    }
 
-            @Override
-            public void open(ExecutionContext context) {
-                articles = collect(feeds, Instant.now()).iterator();
-            }
+    public class RssArticleReader implements ItemStreamReader<RssNewsItemVO> {
+        private final List<Feed> feeds;
+        private Iterator<RssNewsItemVO> articles;
 
-            @Override
-            public RssNewsItemVO read() {
-                return articles.hasNext() ? articles.next() : null;
-            }
-        };
+        RssArticleReader(List<Feed> feeds) {
+            this.feeds = feeds;
+        }
+
+        @Override
+        public void open(ExecutionContext context) {
+            articles = collect(feeds, Instant.now()).iterator();
+        }
+
+        @Override
+        public RssNewsItemVO read() {
+            return articles.hasNext() ? articles.next() : null;
+        }
     }
 
     List<RssNewsItemVO> collect(List<Feed> feeds, Instant now) {
