@@ -9,6 +9,7 @@ import com.service.batch.cron.reader.RssNewsReader;
 import com.service.batch.cron.writer.MattermostComposeWriter;
 import com.service.batch.cron.writer.NewsComposeWriter;
 import com.service.batch.cron.writer.NewsWriter;
+import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
@@ -32,7 +33,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 @Configuration
 public class NewsStep {
     private static final int CHUNK_SIZE = 100;
-    private static final int INSERT_CHUNK_SIZE = 500;
+    private static final int INSERT_CHUNK_SIZE = 100;
+    private static final int INSERT_RETRY_LIMIT = 3;
 
     public static final String INS_NEWS_STEP = "insNewsStep";
     public static final String INS_RSS_NEWS_STEP = "insRssNewsStep";
@@ -57,7 +59,10 @@ public class NewsStep {
                 .<NaverNewsApiItemVO, NewsEntity>chunk(INSERT_CHUNK_SIZE, platformTransactionManager)
                 .reader(itemReader)
                 .processor(itemProcessor)
-                .writer(itemWriter);
+                .writer(itemWriter)
+                .faultTolerant()
+                .retry(MySqlNamedLock.LockTimeoutException.class)
+                .retryLimit(INSERT_RETRY_LIMIT);
         checkpoints.ifAvailable(builder::listener);
         return builder.build();
     }
@@ -76,6 +81,9 @@ public class NewsStep {
                 .reader(itemReader)
                 .processor(itemProcessor)
                 .writer(itemWriter)
+                .faultTolerant()
+                .retry(MySqlNamedLock.LockTimeoutException.class)
+                .retryLimit(INSERT_RETRY_LIMIT)
                 .build();
     }
 

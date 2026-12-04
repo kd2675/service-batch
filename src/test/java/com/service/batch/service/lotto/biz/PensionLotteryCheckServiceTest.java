@@ -5,6 +5,7 @@ import com.service.batch.utils.MattermostUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.openqa.selenium.By;
+import org.openqa.selenium.SessionNotCreatedException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -61,6 +62,25 @@ class PensionLotteryCheckServiceTest {
         assertThatThrownBy(service::checkPension).hasMessageContaining("회차 불일치");
         verifyNoInteractions(messages, purchase);
         verify(driver).quit();
+        verify(service).createWebDriver();
+    }
+
+    @Test
+    void retriesOnlyBrowserCreationBeforeLookup() {
+        allowLogin();
+        doThrow(new SessionNotCreatedException("browser unavailable"))
+                .doReturn(driver).when(service).createWebDriver();
+        var report = new PensionLotteryCheck.CheckReport(new PensionLotteryCheck.Draw(
+                333, LocalDate.of(2026, 9, 17), 4, "008973", "050305"), List.of());
+        when(checker.check(driver)).thenReturn(report);
+
+        service.checkPension();
+
+        verify(service, times(2)).createWebDriver();
+        verify(checker).check(driver);
+        verify(messages).send(report.toMattermostMessage(), "5zqu88zsef83x8kj86igsqe1wa");
+        verify(driver).quit();
+        verifyNoInteractions(purchase);
     }
 
     @Test

@@ -13,6 +13,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -120,6 +121,28 @@ class MySqlNamedLockTest {
             assertThat(TransactionSynchronizationManager.getSynchronizations()).hasSize(1);
             TransactionSynchronizationManager.getSynchronizations().getFirst().afterCompletion(completion);
             verify(release).executeQuery();
+            verify(connection).close();
+        } finally {
+            TransactionSynchronizationManager.clear();
+        }
+    }
+
+    @Test
+    void reportsInsertLockContentionAsRetryableAndClosesItsConnection() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement acquire = mock(PreparedStatement.class);
+        ResultSet contention = result(0);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement("SELECT GET_LOCK(?, 5)")).thenReturn(acquire);
+        when(acquire.executeQuery()).thenReturn(contention);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            assertThatThrownBy(() -> new MySqlNamedLock(dataSource).holdUntilTransactionCompletes("service-batch:news-insert"))
+                    .isInstanceOf(MySqlNamedLock.LockTimeoutException.class);
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
             verify(connection).close();
         } finally {
             TransactionSynchronizationManager.clear();

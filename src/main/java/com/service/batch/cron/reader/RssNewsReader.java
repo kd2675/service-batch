@@ -16,6 +16,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
@@ -47,6 +48,7 @@ public class RssNewsReader {
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final int MAX_FEED_BYTES = 2 * 1024 * 1024;
     private static final Duration DEFAULT_RETRY_DELAY = Duration.ofMinutes(10);
+    private static final Duration FORBIDDEN_RETRY_DELAY = Duration.ofMinutes(30);
     private static final Map<String, String> RSS_ZONE_OFFSETS = Map.of(
             "EST", "-0500", "EDT", "-0400", "CST", "-0600", "CDT", "-0500",
             "MST", "-0700", "MDT", "-0600", "PST", "-0800", "PDT", "-0700", "UTC", "GMT");
@@ -126,6 +128,13 @@ public class RssNewsReader {
                 Instant nextAttempt = receivedAt.plus(retryDelay(error.getResponseHeaders(), receivedAt));
                 retryAfter.put(feed.url(), nextAttempt);
                 log.warn("RSS feed limited requests: source={}, url={}, nextAttempt={}", feed.source(), feed.url(), nextAttempt);
+            } catch (HttpClientErrorException.Forbidden | ResourceAccessException error) {
+                Duration cooldown = error instanceof HttpClientErrorException.Forbidden
+                        ? FORBIDDEN_RETRY_DELAY : DEFAULT_RETRY_DELAY;
+                Instant nextAttempt = now.plus(cooldown);
+                retryAfter.put(feed.url(), nextAttempt);
+                log.warn("RSS feed failed: source={}, url={}, reason={}, nextAttempt={}",
+                        feed.source(), feed.url(), error.getClass().getSimpleName(), nextAttempt);
             } catch (RestClientException error) {
                 log.warn("RSS feed failed: source={}, url={}, reason={}", feed.source(), feed.url(), error.getClass().getSimpleName());
             }

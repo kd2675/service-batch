@@ -16,6 +16,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -84,5 +85,26 @@ class RssNewsReaderTest {
 
     private RssNewsReader.Feed feed(String name) {
         return new RssNewsReader.Feed(name, "rss-us", "https://rss.test/" + name);
+    }
+
+    @Test
+    void defersBlockedAndUnreachableFeedsWhileHealthyFeedsContinue() {
+        var blocked = feed("blocked");
+        var unreachable = feed("unreachable");
+        var healthy = feed("healthy");
+        var feeds = List.of(blocked, unreachable, healthy);
+        Instant now = Instant.parse("2026-12-04T01:00:00Z");
+
+        server.expect(requestTo(blocked.url())).andRespond(withStatus(HttpStatus.FORBIDDEN));
+        server.expect(requestTo(unreachable.url())).andRespond(withException(new java.net.SocketTimeoutException()));
+        server.expect(requestTo(healthy.url())).andRespond(withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML));
+        server.expect(requestTo(healthy.url())).andRespond(withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML));
+        server.expect(requestTo(unreachable.url())).andRespond(withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML));
+        server.expect(requestTo(healthy.url())).andRespond(withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML));
+
+        reader.collect(feeds, now);
+        reader.collect(feeds, now.plusSeconds(5 * 60));
+        reader.collect(feeds, now.plusSeconds(10 * 60));
+        server.verify();
     }
 }

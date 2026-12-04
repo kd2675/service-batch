@@ -12,8 +12,10 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTransientException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Component
@@ -74,15 +76,23 @@ public class MySqlNamedLock {
 
         Connection connection = dataSource.getConnection();
         boolean acquired = false;
+        long waitStartedAt = System.nanoTime();
         try {
             acquired = execute(connection, "SELECT GET_LOCK(?, 5)", lockName);
             if (!acquired) {
-                throw new SQLException("Timed out waiting for the news insert lock");
+                log.warn("Timed out waiting for the news insert lock: waitMs={}",
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStartedAt));
+                throw new LockTimeoutException();
             }
+            long acquiredAt = System.nanoTime();
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
                     releaseAndClose(connection, lockName);
+                    long heldMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - acquiredAt);
+                    if (heldMillis >= 2_000) {
+                        log.warn("News insert lock released: holdMs={} transactionStatus={}", heldMillis, status);
+                    }
                 }
             });
         } catch (SQLException | RuntimeException failure) {
@@ -92,6 +102,12 @@ public class MySqlNamedLock {
                 close(connection, lockName);
             }
             throw failure;
+        }
+    }
+
+    public static final class LockTimeoutException extends SQLTransientException {
+        private LockTimeoutException() {
+            super("Timed out waiting for the news insert lock");
         }
     }
 
