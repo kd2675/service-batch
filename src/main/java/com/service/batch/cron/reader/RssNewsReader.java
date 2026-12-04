@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -47,6 +48,7 @@ public class RssNewsReader {
     public static final String FIND_RSS_NEWS = "findRssNews";
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final int MAX_FEED_BYTES = 2 * 1024 * 1024;
+    private static final Set<String> SLOW_FEEDS = Set.of(RssNewsSourceEnum.WASHINGTON_POST_NATIONAL.getUrl());
     private static final Duration DEFAULT_RETRY_DELAY = Duration.ofMinutes(10);
     private static final Duration FORBIDDEN_RETRY_DELAY = Duration.ofMinutes(30);
     private static final Duration REPEAT_WARNING_INTERVAL = Duration.ofHours(1);
@@ -55,17 +57,23 @@ public class RssNewsReader {
             "MST", "-0700", "MDT", "-0600", "PST", "-0800", "PDT", "-0700", "UTC", "GMT");
 
     private final RestTemplate http;
+    private final RestTemplate slowFeedHttp;
     private final Map<String, FeedFailure> failures = new HashMap<>();
 
     public RssNewsReader() {
-        var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(2500);
-        factory.setReadTimeout(4000);
-        this.http = new RestTemplate(factory);
+        this(httpClient(4000), httpClient(15000));
     }
 
-    RssNewsReader(RestTemplate http) {
+    RssNewsReader(RestTemplate http, RestTemplate slowFeedHttp) {
         this.http = http;
+        this.slowFeedHttp = slowFeedHttp;
+    }
+
+    private static RestTemplate httpClient(int readTimeoutMs) {
+        var factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(2500);
+        factory.setReadTimeout(readTimeoutMs);
+        return new RestTemplate(factory);
     }
 
     @Bean(name = FIND_RSS_NEWS, destroyMethod = "")
@@ -111,7 +119,8 @@ public class RssNewsReader {
                 continue;
             }
             try {
-                List<RssNewsItemVO> items = http.execute(URI.create(feed.url()), HttpMethod.GET, request -> {
+                RestTemplate client = SLOW_FEEDS.contains(feed.url()) ? slowFeedHttp : http;
+                List<RssNewsItemVO> items = client.execute(URI.create(feed.url()), HttpMethod.GET, request -> {
                     request.getHeaders().set(HttpHeaders.USER_AGENT, "Mozilla/5.0 news-rss-batch");
                     request.getHeaders().set(HttpHeaders.ACCEPT, "application/rss+xml, application/atom+xml, application/xml, text/xml, */*");
                 }, response -> read(feed, response.getBody().readNBytes(MAX_FEED_BYTES + 1)));
@@ -150,7 +159,7 @@ public class RssNewsReader {
             retryAt = now.plus(DEFAULT_RETRY_DELAY);
         }
 
-        String reason = error.getClass().getSimpleName();
+        String reason = error.getMostSpecificCause().getClass().getSimpleName();
         boolean warn = previous == null || !reason.equals(previous.reason())
                 || !now.isBefore(previous.warnedAt().plus(REPEAT_WARNING_INTERVAL));
         failures.put(feed.url(), new FeedFailure(retryAt, reason, warn ? now : previous.warnedAt()));

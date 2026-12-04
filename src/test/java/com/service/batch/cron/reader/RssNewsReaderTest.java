@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.service.batch.cron.enums.RssNewsSourceEnum;
 import com.service.batch.service.news.api.vo.RssNewsItemVO;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -28,7 +29,24 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class RssNewsReaderTest {
     private final RestTemplate http = new RestTemplate();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(http).build();
-    private final RssNewsReader reader = new RssNewsReader(http);
+    private final RssNewsReader reader = new RssNewsReader(http, http);
+
+    @Test
+    void usesTheLongerReadTimeoutOnlyForTheSlowFeed() {
+        var slow = RssNewsSourceEnum.WASHINGTON_POST_NATIONAL;
+        var washingtonPost = new RssNewsReader.Feed(slow.getSource(), slow.getCategory(), slow.getUrl());
+        var standard = feed("standard");
+        var slowHttp = new RestTemplate();
+        var slowServer = MockRestServiceServer.bindTo(slowHttp).build();
+        var emptyFeed = withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML);
+        slowServer.expect(requestTo(washingtonPost.url())).andRespond(emptyFeed);
+        server.expect(requestTo(standard.url())).andRespond(emptyFeed);
+
+        new RssNewsReader(http, slowHttp).collect(List.of(washingtonPost, standard), Instant.now());
+
+        slowServer.verify();
+        server.verify();
+    }
 
     @Test
     void readsRssAtomAndRdfAndDeduplicatesTheSameArticle() {
