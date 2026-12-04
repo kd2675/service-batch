@@ -12,6 +12,8 @@ import com.service.batch.utils.MattermostResetState;
 import com.service.batch.utils.enums.ChannelEnum;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.example.core.request.BatchExecuteRequest;
 import org.example.core.request.BatchServiceRequest;
 import org.springframework.batch.core.JobParameters;
@@ -31,6 +33,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
@@ -41,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Slf4j
 public class BatchApiServiceImpl implements BatchApiService{
     private static final String LOCK_PREFIX = "service-batch:";
+    private static final Logger BATCH_EVENTS = LoggerFactory.getLogger("second.operations.batch");
     private static final Set<String> SINGLE_INSTANCE_JOB_TYPES = Set.of(
             NewsJob.INS_NEWS_JOB,
             NewsJob.INS_RSS_NEWS_JOB,
@@ -107,7 +111,7 @@ public class BatchApiServiceImpl implements BatchApiService{
     public BatchExecutionResult executeAsync(BatchExecuteRequest request) throws Exception {
         validateExecuteRequest(request);
         String jobType = request.getJobType();
-        log.info("Async batch execute request: {}", request);
+        log.info("Async batch execute request: jobType={}", jobType);
 
         BatchExecutionResult skipResult = skipResult(jobType);
         if (skipResult != null) {
@@ -147,9 +151,8 @@ public class BatchApiServiceImpl implements BatchApiService{
     private BatchExecutionResult executeWithParameters(BatchExecuteRequest request, JobParameters parameters,
                                                        boolean requireLock) throws Exception {
         validateExecuteRequest(request);
-        log.info("Batch execute request: {}", request);
-
         String jobType = request.getJobType();
+        log.info("Batch execute request: jobType={}", jobType);
         BatchExecutionResult skipResult = skipResult(jobType);
         if (skipResult != null) {
             return skipResult;
@@ -204,6 +207,12 @@ public class BatchApiServiceImpl implements BatchApiService{
         }
         log.info("Batch execution finished: jobType={}, executionId={}, status={}",
                 jobType, execution.getId(), execution.getStatus());
+        if (NewsJob.INS_NEWS_JOB.equals(jobType) || NewsJob.INS_RSS_NEWS_JOB.equals(jobType)) {
+            long durationMs = execution.getStartTime() == null || execution.getEndTime() == null
+                    ? 0 : Math.max(0, Duration.between(execution.getStartTime(), execution.getEndTime()).toMillis());
+            BATCH_EVENTS.info("event=batch_finished job={} result={} executionId={} durationMs={}",
+                    jobType, execution.getStatus(), execution.getId(), durationMs);
+        }
         if (execution.getStatus() != BatchStatus.COMPLETED) {
             throw new IllegalStateException("Batch " + execution.getId() + " finished with " + execution.getStatus());
         }
@@ -222,7 +231,7 @@ public class BatchApiServiceImpl implements BatchApiService{
 
     private void setService(BatchServiceRequest request) {
         validateServiceRequest(request);
-        log.info("Batch service request: {}", request);
+        log.info("Batch service request: jobType={}", request.getJobType());
         running.incrementAndGet();
         try {
             switch (request.getJobType()) {
