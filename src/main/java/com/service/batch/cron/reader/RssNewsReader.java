@@ -49,12 +49,13 @@ public class RssNewsReader {
     private static final int MAX_FEED_BYTES = 2 * 1024 * 1024;
     private static final Duration DEFAULT_RETRY_DELAY = Duration.ofMinutes(10);
     private static final Duration FORBIDDEN_RETRY_DELAY = Duration.ofMinutes(30);
+    private static final Duration REPEAT_WARNING_INTERVAL = Duration.ofHours(1);
     private static final Map<String, String> RSS_ZONE_OFFSETS = Map.of(
             "EST", "-0500", "EDT", "-0400", "CST", "-0600", "CDT", "-0500",
             "MST", "-0700", "MDT", "-0600", "PST", "-0800", "PDT", "-0700", "UTC", "GMT");
 
     private final RestTemplate http;
-    private final Map<String, Instant> retryAfter = new HashMap<>();
+    private final Map<String, FeedFailure> failures = new HashMap<>();
 
     public RssNewsReader() {
         var factory = new SimpleClientHttpRequestFactory();
@@ -102,9 +103,10 @@ public class RssNewsReader {
         Map<String, RssNewsItemVO> articles = new LinkedHashMap<>();
         int received = 0;
         int deferred = 0;
+        int repeatedFailures = 0;
         for (Feed feed : feeds) {
-            Instant next = retryAfter.get(feed.url());
-            if (next != null && now.isBefore(next)) {
+            FeedFailure previous = failures.get(feed.url());
+            if (previous != null && previous.retryAt() != null && now.isBefore(previous.retryAt())) {
                 deferred++;
                 continue;
             }
@@ -117,34 +119,51 @@ public class RssNewsReader {
                     throw new RestClientException("RSS source returned no response");
                 }
                 received++;
-                retryAfter.remove(feed.url());
+                failures.remove(feed.url());
                 for (RssNewsItemVO item : items) {
                     if (item.getPubDate().isAfter(from) && item.getPubDate().isBefore(to)) {
                         articles.putIfAbsent(item.getLink(), item);
                     }
                 }
-            } catch (HttpClientErrorException.TooManyRequests error) {
-                Instant receivedAt = Instant.now();
-                Instant nextAttempt = receivedAt.plus(retryDelay(error.getResponseHeaders(), receivedAt));
-                retryAfter.put(feed.url(), nextAttempt);
-                log.warn("RSS feed limited requests: source={}, url={}, nextAttempt={}", feed.source(), feed.url(), nextAttempt);
-            } catch (HttpClientErrorException.Forbidden | ResourceAccessException error) {
-                Duration cooldown = error instanceof HttpClientErrorException.Forbidden
-                        ? FORBIDDEN_RETRY_DELAY : DEFAULT_RETRY_DELAY;
-                Instant nextAttempt = now.plus(cooldown);
-                retryAfter.put(feed.url(), nextAttempt);
-                log.warn("RSS feed failed: source={}, url={}, reason={}, nextAttempt={}",
-                        feed.source(), feed.url(), error.getClass().getSimpleName(), nextAttempt);
             } catch (RestClientException error) {
-                log.warn("RSS feed failed: source={}, url={}, reason={}", feed.source(), feed.url(), error.getClass().getSimpleName());
+                if (!recordFailure(feed, previous, error, now)) {
+                    repeatedFailures++;
+                }
             }
         }
-        log.info("RSS scan finished: feeds={}, received={}, deferred={}, articlesInWindow={}",
-                feeds.size(), received, deferred, articles.size());
+        log.info("RSS scan finished: feeds={}, received={}, deferred={}, articlesInWindow={}, failed={}, repeatedFailures={}",
+                feeds.size(), received, deferred, articles.size(), feeds.size() - received - deferred, repeatedFailures);
         if (received == 0) {
             throw new RestClientException("No RSS source returned a usable feed");
         }
         return articles.values().stream().sorted(Comparator.naturalOrder()).toList();
+    }
+
+    private boolean recordFailure(Feed feed, FeedFailure previous, RestClientException error, Instant now) {
+        Instant retryAt = null;
+        if (error instanceof HttpClientErrorException.TooManyRequests limited) {
+            Instant receivedAt = Instant.now();
+            retryAt = receivedAt.plus(retryDelay(limited.getResponseHeaders(), receivedAt));
+        } else if (error instanceof HttpClientErrorException.Forbidden) {
+            retryAt = now.plus(FORBIDDEN_RETRY_DELAY);
+        } else if (error instanceof ResourceAccessException) {
+            retryAt = now.plus(DEFAULT_RETRY_DELAY);
+        }
+
+        String reason = error.getClass().getSimpleName();
+        boolean warn = previous == null || !reason.equals(previous.reason())
+                || !now.isBefore(previous.warnedAt().plus(REPEAT_WARNING_INTERVAL));
+        failures.put(feed.url(), new FeedFailure(retryAt, reason, warn ? now : previous.warnedAt()));
+        if (!warn) {
+            return false;
+        }
+        if (error instanceof HttpClientErrorException.TooManyRequests) {
+            log.warn("RSS feed limited requests: source={}, url={}, nextAttempt={}", feed.source(), feed.url(), retryAt);
+        } else {
+            log.warn("RSS feed failed: source={}, url={}, reason={}, nextAttempt={}",
+                    feed.source(), feed.url(), reason, retryAt);
+        }
+        return true;
     }
 
     private static List<RssNewsItemVO> read(Feed feed, byte[] body) throws IOException {
@@ -254,4 +273,6 @@ public class RssNewsReader {
     }
 
     record Feed(String source, String category, String url) {}
+
+    private record FeedFailure(Instant retryAt, String reason, Instant warnedAt) {}
 }

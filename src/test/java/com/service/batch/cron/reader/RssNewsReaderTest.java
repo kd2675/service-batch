@@ -1,7 +1,12 @@
 package com.service.batch.cron.reader;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.service.batch.service.news.api.vo.RssNewsItemVO;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -105,6 +110,43 @@ class RssNewsReaderTest {
         reader.collect(feeds, now);
         reader.collect(feeds, now.plusSeconds(5 * 60));
         reader.collect(feeds, now.plusSeconds(10 * 60));
+        server.verify();
+    }
+
+    @Test
+    void warnsOnFirstFailureAfterAnHourOnReasonChangeAndAfterRecovery() {
+        var intermittent = feed("intermittent");
+        var healthy = feed("healthy");
+        var feeds = List.of(intermittent, healthy);
+        var emptyFeed = withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML);
+        for (HttpStatus response : List.of(HttpStatus.FORBIDDEN, HttpStatus.FORBIDDEN, HttpStatus.FORBIDDEN,
+                HttpStatus.BAD_GATEWAY, HttpStatus.OK, HttpStatus.BAD_GATEWAY)) {
+            server.expect(requestTo(intermittent.url())).andRespond(response == HttpStatus.OK ? emptyFeed : withStatus(response));
+            server.expect(requestTo(healthy.url())).andRespond(emptyFeed);
+        }
+
+        var logger = (Logger) LoggerFactory.getLogger(RssNewsReader.class);
+        var log = new ListAppender<ILoggingEvent>();
+        log.start();
+        logger.addAppender(log);
+        try {
+            Instant now = Instant.parse("2026-12-04T01:00:00Z");
+            for (long minutes : List.of(0L, 30L, 60L, 90L, 95L, 100L)) {
+                reader.collect(feeds, now.plusSeconds(minutes * 60));
+            }
+            assertThat(log.list.stream().filter(event -> Level.WARN.equals(event.getLevel())))
+                    .extracting(ILoggingEvent::getFormattedMessage).satisfiesExactly(
+                            message -> assertThat(message).contains("reason=Forbidden"),
+                            message -> assertThat(message).contains("reason=Forbidden"),
+                            message -> assertThat(message).contains("reason=BadGateway"),
+                            message -> assertThat(message).contains("reason=BadGateway")
+                    );
+            assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anySatisfy(message -> assertThat(message).contains("failed=1, repeatedFailures=1"));
+        } finally {
+            logger.detachAppender(log);
+            log.stop();
+        }
         server.verify();
     }
 }
