@@ -50,6 +50,7 @@ public class RssNewsReader {
     private static final int MAX_FEED_BYTES = 2 * 1024 * 1024;
     private static final Set<String> SLOW_FEEDS = Set.of(RssNewsSourceEnum.WASHINGTON_POST_NATIONAL.getUrl());
     private static final Duration DEFAULT_RETRY_DELAY = Duration.ofMinutes(10);
+    private static final Duration RATE_LIMIT_RETRY_DELAY = Duration.ofHours(1);
     private static final Duration FORBIDDEN_RETRY_DELAY = Duration.ofMinutes(30);
     private static final Duration REPEAT_WARNING_INTERVAL = Duration.ofHours(1);
     private static final Map<String, String> RSS_ZONE_OFFSETS = Map.of(
@@ -278,7 +279,7 @@ public class RssNewsReader {
                 // The feed omitted a usable retry time.
             }
         }
-        return DEFAULT_RETRY_DELAY;
+        return RATE_LIMIT_RETRY_DELAY;
     }
 
     record Feed(String source, String category, String url) {}

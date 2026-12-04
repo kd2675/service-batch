@@ -98,11 +98,32 @@ class RssNewsReaderTest {
                 .header(HttpHeaders.RETRY_AFTER, "600"));
         server.expect(requestTo(invalid.url())).andRespond(withSuccess("<html><body>Login</body></html>", MediaType.TEXT_HTML));
         server.expect(requestTo(healthy.url())).andRespond(withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML));
+        server.expect(requestTo(limited.url())).andRespond(withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML));
         Instant now = Instant.now();
 
         assertThat(reader.collect(List.of(limited, invalid, healthy), now)).isEmpty();
         assertThatThrownBy(() -> reader.collect(List.of(limited), now.plusSeconds(300)))
                 .isInstanceOf(RestClientException.class).hasMessage("No RSS source returned a usable feed");
+        assertThat(reader.collect(List.of(limited), now.plusSeconds(660))).isEmpty();
+        server.verify();
+    }
+
+    @Test
+    void defersRateLimitedFeedsForAnHourWhenTheRetryHeaderIsMissing() {
+        var limited = feed("limited");
+        var healthy = feed("healthy");
+        var feeds = List.of(limited, healthy);
+        var emptyFeed = withSuccess("<rss><channel/></rss>", MediaType.APPLICATION_XML);
+        server.expect(requestTo(limited.url())).andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
+        server.expect(requestTo(healthy.url())).andRespond(emptyFeed);
+        server.expect(requestTo(healthy.url())).andRespond(emptyFeed);
+        server.expect(requestTo(limited.url())).andRespond(emptyFeed);
+        server.expect(requestTo(healthy.url())).andRespond(emptyFeed);
+
+        Instant now = Instant.now();
+        reader.collect(feeds, now);
+        reader.collect(feeds, now.plusSeconds(30 * 60));
+        reader.collect(feeds, now.plusSeconds(61 * 60));
         server.verify();
     }
 
