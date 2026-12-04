@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.web.client.RestClientException;
 
 import java.util.List;
 
@@ -58,6 +59,29 @@ class WebhookNewsCommandsTest {
 
         verify(search).search(query);
         verify(mattermost).sendWebhookChannel("검색된 기사가 없습니다.", request);
+    }
+
+    @Test
+    void reportsAnUnavailableSearchApiInTheChannel() {
+        WebhookDTO request = request("$n 담양 기본소득");
+        RecentNewsQuery query = RecentNewsQuery.parse(request.getText());
+        when(search.search(query)).thenThrow(new RestClientException("503"));
+
+        webhook.cmdCall(request);
+
+        verify(mattermost).sendWebhookChannel("뉴스 검색에 일시적으로 문제가 있습니다. 잠시 후 다시 시도해 주세요.", request);
+    }
+
+    @Test
+    void reportsThePageLimitWithoutCallingSearch() {
+        WebhookDTO request = request("$n 금리 20 5");
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+
+        webhook.cmdCall(request);
+
+        verifyNoInteractions(search);
+        verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
+        assertThat(message.getValue()).contains("상위 100건");
     }
 
     private static WebhookDTO request(String text) {

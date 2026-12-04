@@ -6,9 +6,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public record RecentNewsQuery(String text, List<String> requiredTerms, int page, int size) {
-    static final int MAX_WINDOW = 100;
+    public static final int MAX_WINDOW = 100;
     private static final Pattern TRAILING_PAGE = Pattern.compile("(?s)^(.+?)\\s+(-?\\d+)\\s+(-?\\d+)$");
     private static final Pattern QUOTED = Pattern.compile("(?s)^(['\"])(.*?)\\1(?:\\s+(-?\\d+)\\s+(-?\\d+))?$");
+
+    public RecentNewsQuery {
+        if (page < 0 || size < 1 || size > 10 || ((long) page + 1) * size > MAX_WINDOW) {
+            throw new IllegalArgumentException("News search page is out of range");
+        }
+    }
+
     public static RecentNewsQuery parse(String message) {
         String input = message.strip();
         String[] parts = input.split("\\s+", 2);
@@ -43,18 +50,9 @@ public record RecentNewsQuery(String text, List<String> requiredTerms, int page,
         List<String> terms = Arrays.stream(text.split(",", -1)).map(String::strip).toList();
         boolean explicit = quoted || text.contains(",");
         if (text.isBlank() || text.length() > 300 || terms.size() > 50
-                || (explicit && terms.stream().anyMatch(String::isBlank))
-                || page < 0 || size < 1 || size > 10 || (long) page * size > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Invalid news search or page");
+                || (explicit && terms.stream().anyMatch(String::isBlank))) {
+            throw new IllegalArgumentException("Invalid news search text");
         }
         return new RecentNewsQuery(text, explicit ? terms : List.of(), page, size);
-    }
-
-    boolean withinIndexWindow() {
-        return ((long) page + 1) * size <= MAX_WINDOW;
-    }
-
-    List<String> databaseTerms() {
-        return requiredTerms.isEmpty() ? List.of(text) : requiredTerms;
     }
 }

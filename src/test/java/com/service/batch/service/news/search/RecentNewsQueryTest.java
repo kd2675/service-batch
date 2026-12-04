@@ -16,7 +16,6 @@ class RecentNewsQueryTest {
         RecentNewsQuery and = RecentNewsQuery.parse("$news 삼성전자,HBM4 1 5");
         assertThat(and.requiredTerms()).containsExactly("삼성전자", "HBM4");
         assertThat(and.page()).isEqualTo(1);
-        assertThat(RecentNewsQuery.parse("$n 금리 20 5").withinIndexWindow()).isFalse();
 
         RecentNewsQuery phrase = RecentNewsQuery.parse("$n \"미국 중국\" 0 10");
         assertThat(phrase.requiredTerms()).containsExactly("미국 중국");
@@ -24,6 +23,12 @@ class RecentNewsQueryTest {
         assertThatIllegalArgumentException().isThrownBy(() -> RecentNewsQuery.parse("$n"));
         assertThatIllegalArgumentException().isThrownBy(() -> RecentNewsQuery.parse("$n 금리 -1 5"));
         assertThatIllegalArgumentException().isThrownBy(() -> RecentNewsQuery.parse("$n ,"));
+    }
+
+    @Test
+    void rejectsPagesBeyondTheSearchApiWindow() {
+        assertThat(RecentNewsQuery.parse("$n 금리 19 5").page()).isEqualTo(19);
+        assertThatIllegalArgumentException().isThrownBy(() -> RecentNewsQuery.parse("$n 금리 20 5"));
     }
 
     @Test

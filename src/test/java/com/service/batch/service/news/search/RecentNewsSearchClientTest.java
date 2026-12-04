@@ -1,32 +1,21 @@
 package com.service.batch.service.news.search;
 
-import com.service.batch.database.crawling.entity.NewsEntity;
-import com.service.batch.database.crawling.repository.NewsREP;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.domain.Specification;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.RestClientException;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RecentNewsSearchClientTest {
     @Test
-    @SuppressWarnings("unchecked")
-    void waitsForASlowSearchResponseAndFallsBackOnUnavailable() throws Exception {
-        NewsREP repository = mock(NewsREP.class);
-        NewsEntity fallback = NewsEntity.builder().id(8L).title("기존 검색").build();
-        when(repository.findAll(any(Specification.class), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(fallback)));
-
+    void waitsForASlowSearchResponseAndReportsUnavailable() throws Exception {
         HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         api.createContext("/api/news/search", request -> {
             try (request) {
@@ -48,17 +37,26 @@ class RecentNewsSearchClientTest {
         });
         api.start();
         try {
-            RecentNewsSearch search = new RecentNewsSearch(repository, true,
+            RecentNewsSearch search = new RecentNewsSearch(true,
                     "http://127.0.0.1:" + api.getAddress().getPort(), 14_000);
             assertThat(search.search(RecentNewsQuery.parse("$n 미국이 중국에 AI 칩을 못 팔게 하는 조치")))
                     .singleElement().satisfies(article -> {
                         assertThat(article.getTitle()).isEqualTo("대중 AI 반도체 수출 통제");
                         assertThat(article.getPubDate()).isEqualTo(LocalDateTime.of(2026, 12, 3, 10, 15));
                     });
-            verifyNoInteractions(repository);
-            assertThat(search.search(RecentNewsQuery.parse("$n HBM4"))).containsExactly(fallback);
+            assertThatThrownBy(() -> search.search(RecentNewsQuery.parse("$n HBM4")))
+                    .isInstanceOf(HttpServerErrorException.ServiceUnavailable.class);
         } finally {
             api.stop(0);
         }
+    }
+
+    @Test
+    void reportsUnavailableWhenNewsSearchIsDisabled() {
+        RecentNewsSearch search = new RecentNewsSearch(false, "http://127.0.0.1:1", 14_000);
+
+        assertThatThrownBy(() -> search.search(RecentNewsQuery.parse("$n HBM4")))
+                .isInstanceOf(RestClientException.class)
+                .hasMessage("News search API is disabled");
     }
 }

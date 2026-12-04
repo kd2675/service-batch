@@ -9,8 +9,10 @@ import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
 import com.service.batch.utils.MattermostUtil;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -21,6 +23,7 @@ import java.util.function.Consumer;
 
 @RequiredArgsConstructor
 @Service
+@Slf4j
 public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     private static final int MAX_RPS_PARTICIPANTS = 100;
     private static final List<String> RPS_MOVES = List.of("가위", "바위", "보");
@@ -99,11 +102,19 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         try {
             query = RecentNewsQuery.parse(webhookDTO.getText());
         } catch (IllegalArgumentException e) {
-            mattermostUtil.sendWebhookChannel("사용법 `$n 검색어 또는 문장`, 페이지 지정은 `$n \"검색어\" 0 5`", webhookDTO);
+            mattermostUtil.sendWebhookChannel("사용법 `$n 검색어 또는 문장`, 페이지 지정은 `$n \"검색어\" 0 5`"
+                    + " (상위 " + RecentNewsQuery.MAX_WINDOW + "건, 페이지당 1~10건)", webhookDTO);
             return;
         }
 
-        List<NewsEntity> newsEntities = recentNewsSearch.search(query);
+        List<NewsEntity> newsEntities;
+        try {
+            newsEntities = recentNewsSearch.search(query);
+        } catch (RestClientException e) {
+            log.warn("News search API unavailable: {}", e.getClass().getSimpleName());
+            mattermostUtil.sendWebhookChannel("뉴스 검색에 일시적으로 문제가 있습니다. 잠시 후 다시 시도해 주세요.", webhookDTO);
+            return;
+        }
         if (!newsEntities.isEmpty()) {
             mattermostUtil.sendWebhookChannel(convertNewsMattermostMessage(newsEntities), webhookDTO);
         } else {

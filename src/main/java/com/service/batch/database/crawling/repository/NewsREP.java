@@ -1,9 +1,6 @@
 package com.service.batch.database.crawling.repository;
 
 import com.service.batch.database.crawling.entity.NewsEntity;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -32,13 +29,4 @@ public interface NewsREP extends JpaRepository<NewsEntity, Long> {
 
     @Query(value = "SELECT link FROM NEWS WHERE link IN (:links) FOR UPDATE", nativeQuery = true)
     List<String> findExistingLinksForUpdate(@NonNull @Param("links") Collection<String> links);
-
-    Page<NewsEntity> findAll(Specification<NewsEntity> spec, Pageable pageable);
-
-    @Query(value = "SELECT * FROM news " +
-            "WHERE MATCH(title, content) AGAINST (?1 IN NATURAL LANGUAGE MODE) " +
-            "ORDER BY id DESC",
-            nativeQuery = true)
-    List<NewsEntity> searchFullText(String keyword);
-
 }
