@@ -6,6 +6,10 @@ spring:
     timeout-per-shutdown-phase: 35s
   application:
     name: service-batch
+  cloud:
+    loadbalancer:
+      cache:
+        enabled: false # Eureka already caches the registry.
   profiles:
     active: local
     group:

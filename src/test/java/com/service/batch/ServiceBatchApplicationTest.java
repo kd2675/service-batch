@@ -19,6 +19,9 @@ import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.cloud.loadbalancer.cache.LoadBalancerCacheManager;
+import org.springframework.cloud.loadbalancer.support.LoadBalancerClientFactory;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
@@ -40,6 +43,8 @@ import static org.mockito.Mockito.verify;
 @SpringBootTest(properties = {"batch.dispatch.enabled=false", "news.search.enabled=false"})
 @Import(ServiceBatchApplicationTest.LocalSchemas.class)
 class ServiceBatchApplicationTest {
+    @Autowired
+    private ApplicationContext context;
     @Autowired
     private JobRegistry jobs;
     @Autowired
@@ -67,6 +72,12 @@ class ServiceBatchApplicationTest {
                 properties.add(prefix + ".configure.maximum-pool-size", () -> 2);
             }
         }
+    }
+
+    @Test
+    void keepsLoadBalancingAvailableWithoutACache() {
+        assertThat(context.getBeanNamesForType(LoadBalancerClientFactory.class)).isNotEmpty();
+        assertThat(context.getBeanNamesForType(LoadBalancerCacheManager.class)).isEmpty();
     }
 
     @Test
