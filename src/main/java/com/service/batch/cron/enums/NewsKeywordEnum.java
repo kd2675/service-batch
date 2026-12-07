@@ -5,6 +5,7 @@ import lombok.Getter;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 
 @Getter
@@ -28,6 +29,10 @@ public enum NewsKeywordEnum {
 
     private Long id;
     private String value;
+
+    public static EnumSet<NewsKeywordEnum> getNaverCollectionKeywords() {
+        return EnumSet.complementOf(EnumSet.of(NEWS_KEYWORD_5, NEWS_KEYWORD_10, NEWS_KEYWORD_14));
+    }
 
     public static List<String> getNewsKeywordValue() {
         return Arrays.stream(NewsKeywordEnum.values())

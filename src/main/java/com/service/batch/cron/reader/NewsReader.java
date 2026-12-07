@@ -132,7 +132,7 @@ public class NewsReader {
         Map<String, NaverNewsApiItemVO> articles = new LinkedHashMap<>();
         boolean complete = true;
 
-        for (NewsKeywordEnum keyword : NewsKeywordEnum.values()) {
+        for (NewsKeywordEnum keyword : NewsKeywordEnum.getNaverCollectionKeywords()) {
             String s = keyword.getValue();
 
             boolean reachedWindowStart = false;
