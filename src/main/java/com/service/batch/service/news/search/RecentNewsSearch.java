@@ -18,7 +18,7 @@ public class RecentNewsSearch {
 
     public RecentNewsSearch(@Value("${news.search.enabled:false}") boolean enabled,
                             @Value("${news.search.url:http://news-search:18081}") String url,
-                            @Value("${news.search.read-timeout-ms:14000}") int readTimeoutMs) {
+                            @Value("${news.search.read-timeout-ms:27000}") int readTimeoutMs) {
         if (readTimeoutMs <= 0) {
             throw new IllegalArgumentException("news.search.read-timeout-ms must be positive");
         }

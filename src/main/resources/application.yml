@@ -95,4 +95,4 @@ news:
   search:
     enabled: ${NEWS_SEARCH_ENABLED:false}
     url: ${NEWS_SEARCH_URL:http://news-search:18081}
-    read-timeout-ms: ${NEWS_SEARCH_READ_TIMEOUT_MS:14000}
+    read-timeout-ms: ${NEWS_SEARCH_READ_TIMEOUT_MS:27000}
