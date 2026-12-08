@@ -124,10 +124,7 @@ public class BatchApiServiceImpl implements BatchApiService{
             return BatchExecutionResult.ACCEPTED;
         }
 
-        if (!mySqlNamedLock.submitIfAcquired(LOCK_PREFIX + jobType, asyncTaskExecutor, () -> {
-            launch(jobType);
-            return null;
-        })) {
+        if (!mySqlNamedLock.submitIfAcquired(LOCK_PREFIX + jobType, asyncTaskExecutor, () -> launchAsync(jobType))) {
             log.info("Batch execution skipped because it is already running: {}", jobType);
             return BatchExecutionResult.SKIPPED_ALREADY_RUNNING;
         }
@@ -160,12 +157,12 @@ public class BatchApiServiceImpl implements BatchApiService{
         }
 
         if (!requireLock && !SINGLE_INSTANCE_JOB_TYPES.contains(jobType)) {
-            launch(jobType, parameters);
+            requireCompleted(launch(jobType, parameters));
             return BatchExecutionResult.COMPLETED;
         }
 
         if (!mySqlNamedLock.runIfAcquired(LOCK_PREFIX + jobType, () -> {
-            launch(jobType, parameters);
+            requireCompleted(launch(jobType, parameters));
             return null;
         })) {
             log.info("Batch execution skipped because it is already running: {}", jobType);
@@ -186,18 +183,16 @@ public class BatchApiServiceImpl implements BatchApiService{
 
     private void launchAsync(String jobType) {
         try {
-            launch(jobType);
+            JobExecution execution = launch(jobType, getJobParameters());
+            if (execution.getStatus() == BatchStatus.FAILED && execution.getAllFailureExceptions().isEmpty()) {
+                log.error("Async batch execution failed: {}, executionId={}", jobType, execution.getId());
+            }
         } catch (Exception e) {
             log.error("Async batch execution failed: {}", jobType, e);
         }
     }
 
-    private void launch(String jobType) throws JobExecutionAlreadyRunningException, JobRestartException,
-            JobInstanceAlreadyCompleteException, JobParametersInvalidException, NoSuchJobException {
-        launch(jobType, getJobParameters());
-    }
-
-    private void launch(String jobType, JobParameters parameters) throws JobExecutionAlreadyRunningException, JobRestartException,
+    private JobExecution launch(String jobType, JobParameters parameters) throws JobExecutionAlreadyRunningException, JobRestartException,
             JobInstanceAlreadyCompleteException, JobParametersInvalidException, NoSuchJobException {
         JobExecution execution;
         long started = System.nanoTime();
@@ -218,6 +213,10 @@ public class BatchApiServiceImpl implements BatchApiService{
                 : Math.max(0, Duration.between(execution.getStartTime(), execution.getEndTime()).toMillis());
         BATCH_EVENTS.info("event=batch_finished job={} result={} executionId={} durationMs={}",
                 jobType, execution.getStatus(), execution.getId(), durationMs);
+        return execution;
+    }
+
+    private void requireCompleted(JobExecution execution) {
         if (execution.getStatus() != BatchStatus.COMPLETED) {
             throw new IllegalStateException("Batch " + execution.getId() + " finished with " + execution.getStatus());
         }

@@ -16,6 +16,7 @@ import java.sql.SQLTransientException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 @Component
@@ -39,7 +40,7 @@ public class MySqlNamedLock {
         }
     }
 
-    public boolean submitIfAcquired(String lockName, Executor executor, Callable<?> action) throws SQLException {
+    public boolean submitIfAcquired(String lockName, Executor executor, Runnable action) throws SQLException {
         Connection connection = dataSource.getConnection();
         try {
             if (!execute(connection, "SELECT GET_LOCK(?, 0)", lockName)) {
@@ -51,19 +52,21 @@ public class MySqlNamedLock {
             throw e;
         }
 
+        AtomicBoolean started = new AtomicBoolean();
         try {
             executor.execute(() -> {
+                started.set(true);
                 try {
-                    action.call();
-                } catch (Exception e) {
-                    log.error("Task holding MySQL named lock failed: {}", lockName, e);
+                    action.run();
                 } finally {
                     releaseAndClose(connection, lockName);
                 }
             });
             return true;
         } catch (RuntimeException e) {
-            releaseAndClose(connection, lockName);
+            if (!started.get()) {
+                releaseAndClose(connection, lockName);
+            }
             throw e;
         }
     }

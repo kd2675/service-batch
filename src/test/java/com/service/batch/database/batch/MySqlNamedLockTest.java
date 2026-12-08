@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -86,13 +87,35 @@ class MySqlNamedLockTest {
         when(releaseStatement.executeQuery()).thenReturn(releaseResult);
         Executor directExecutor = Runnable::run;
 
-        boolean accepted = new MySqlNamedLock(dataSource).submitIfAcquired("job", directExecutor, () -> {
-            ran.set(true);
-            return null;
-        });
+        boolean accepted = new MySqlNamedLock(dataSource).submitIfAcquired("job", directExecutor, () -> ran.set(true));
 
         assertThat(accepted).isTrue();
         assertThat(ran).isTrue();
+        verify(releaseStatement).executeQuery();
+        verify(connection).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void releasesTheLockOnceWhenSubmissionOrInlineExecutionFails(boolean rejectSubmission) throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement acquireStatement = mock(PreparedStatement.class);
+        PreparedStatement releaseStatement = mock(PreparedStatement.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement("SELECT GET_LOCK(?, 0)")).thenReturn(acquireStatement);
+        when(connection.prepareStatement("SELECT RELEASE_LOCK(?)")).thenReturn(releaseStatement);
+        ResultSet acquireResult = result(1);
+        ResultSet releaseResult = result(1);
+        when(acquireStatement.executeQuery()).thenReturn(acquireResult);
+        when(releaseStatement.executeQuery()).thenReturn(releaseResult);
+        var failure = new RejectedExecutionException("test rejection");
+        Executor executor = rejectSubmission ? action -> { throw failure; } : Runnable::run;
+
+        assertThatThrownBy(() -> new MySqlNamedLock(dataSource).submitIfAcquired("job", executor, () -> {
+            throw failure;
+        })).isSameAs(failure);
+
         verify(releaseStatement).executeQuery();
         verify(connection).close();
     }

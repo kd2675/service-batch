@@ -1,5 +1,6 @@
 package com.service.batch.api.batch.biz;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -14,6 +15,8 @@ import org.example.core.request.BatchExecuteRequest;
 import org.example.core.request.BatchServiceRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -131,6 +134,69 @@ class BatchApiServiceImplTest {
 
         assertThat(result).isEqualTo(BatchExecutionResult.SKIPPED_ALREADY_RUNNING);
         verify(jobLauncher, never()).run(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void keepsTheFailedResultAndLogsOnlyWhenTheBatchHasNoRecordedCause(boolean hasRecordedCause) throws Exception {
+        Job job = org.mockito.Mockito.mock(Job.class);
+        JobExecution execution = new JobExecution(10323925L);
+        execution.setStatus(BatchStatus.FAILED);
+        if (hasRecordedCause) {
+            execution.createStepExecution("insNewsStep").addFailureException(new IllegalStateException("Naver 429"));
+        }
+        when(jobRegistry.getJob("insNewsJob")).thenReturn(job);
+        when(jobLauncher.run(eq(job), any(JobParameters.class))).thenReturn(execution);
+        runAsyncNewsTaskInline();
+        Logger worker = (Logger) LoggerFactory.getLogger(BatchApiServiceImpl.class);
+        Logger events = (Logger) LoggerFactory.getLogger("second.operations.batch");
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        worker.addAppender(log);
+        events.addAppender(log);
+        try {
+            assertThat(service.executeAsync(BatchExecuteRequest.insNewsJob())).isEqualTo(BatchExecutionResult.ACCEPTED);
+            assertThat(log.list.stream().filter(event -> event.getLevel() == Level.ERROR).toList())
+                    .hasSize(hasRecordedCause ? 0 : 1);
+            assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage).anyMatch(
+                    message -> message.matches("event=batch_finished job=insNewsJob result=FAILED executionId=10323925 durationMs=[0-9]+"));
+        } finally {
+            worker.detachAppender(log);
+            events.detachAppender(log);
+            log.stop();
+        }
+    }
+
+    @Test
+    void logsLauncherExceptionsFromTheBatchService() throws Exception {
+        Job job = org.mockito.Mockito.mock(Job.class);
+        when(jobRegistry.getJob("insNewsJob")).thenReturn(job);
+        when(jobLauncher.run(eq(job), any(JobParameters.class))).thenThrow(new IllegalStateException("Unable to start batch"));
+        runAsyncNewsTaskInline();
+        Logger worker = (Logger) LoggerFactory.getLogger(BatchApiServiceImpl.class);
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        worker.addAppender(log);
+        try {
+            assertThat(service.executeAsync(BatchExecuteRequest.insNewsJob())).isEqualTo(BatchExecutionResult.ACCEPTED);
+            assertThat(log.list.stream().filter(event -> event.getLevel() == Level.ERROR))
+                    .singleElement().satisfies(event -> {
+                        assertThat(event.getFormattedMessage()).isEqualTo("Async batch execution failed: insNewsJob");
+                        assertThat(event.getThrowableProxy().getMessage()).isEqualTo("Unable to start batch");
+                    });
+        } finally {
+            worker.detachAppender(log);
+            log.stop();
+        }
+    }
+
+    private void runAsyncNewsTaskInline() throws Exception {
+        when(mySqlNamedLock.submitIfAcquired(eq("service-batch:insNewsJob"), eq(asyncTaskExecutor), any()))
+                .thenAnswer(invocation -> {
+                    Runnable action = invocation.getArgument(2);
+                    action.run();
+                    return true;
+                });
     }
 
     @Test
