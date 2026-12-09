@@ -105,11 +105,11 @@ class NewsReaderTest {
     }
 
     @Test
-    void archivesOnlyArticlesOlderThanSevenDaysInSeoul() {
+    void archivesOnlyArticlesOlderThanThreeDaysInSeoul() {
         ZoneId seoul = ZoneId.of("Asia/Seoul");
-        LocalDateTime lowerBound = LocalDateTime.now(seoul).minusDays(7);
+        LocalDateTime lowerBound = LocalDateTime.now(seoul).minusDays(3);
         var reader = newsReader.newsFindAllFixPage0(mock(EntityManagerFactory.class));
-        LocalDateTime upperBound = LocalDateTime.now(seoul).minusDays(7);
+        LocalDateTime upperBound = LocalDateTime.now(seoul).minusDays(3);
         Map<?, ?> parameters = (Map<?, ?>) ReflectionTestUtils.getField(reader, "parameterValues");
 
         assertThat((LocalDateTime) parameters.get("date")).isBetween(lowerBound, upperBound);

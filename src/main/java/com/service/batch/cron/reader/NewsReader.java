@@ -123,7 +123,7 @@ public class NewsReader {
         reader.setQueryString("SELECT e FROM NewsEntity e WHERE e.pubDate < :date order by e.pubDate, e.id");
 
         HashMap<String, Object> param = new HashMap<>();
-        param.put("date", LocalDateTime.now(ZoneId.of("Asia/Seoul")).minusDays(7));
+        param.put("date", LocalDateTime.now(SEOUL).minusDays(3));
         reader.setParameterValues(param);
         return reader;
     }
