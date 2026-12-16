@@ -2,6 +2,7 @@ package com.service.batch.service.webhook.api.biz;
 
 
 import com.service.batch.database.crawling.entity.NewsEntity;
+import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
 import com.service.batch.service.news.search.RecentNewsSearch;
@@ -30,10 +31,10 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     private final MattermostUtil mattermostUtil;
 
     private final MusicSVC musicSVC;
-    private final WatchSVC watchSVC;
 
     private final RecentNewsSearch recentNewsSearch;
     private final LottoService lottoService;
+    private final KospiReport kospiReport;
 
     @Override
     public void notRun(WebhookDTO webhookDTO){
@@ -58,17 +59,10 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_100 -> this::time;
             case COMMAND_101 -> this::uptime;
             case COMMAND_200 -> this::news;
+            case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(kospiReport.render(arguments), request);
             case COMMAND_300 -> musicSVC::music;
             case COMMAND_301 -> musicSVC::musicSearch;
             case COMMAND_302 -> musicSVC::musicPlay;
-            case COMMAND_303 -> musicSVC::playlist;
-            case COMMAND_304 -> musicSVC::playlistAdd;
-            case COMMAND_305 -> musicSVC::playlistRemove;
-            case COMMAND_400 -> watchSVC::watch;
-            case COMMAND_401 -> watchSVC::watchList;
-            case COMMAND_402 -> watchSVC::watchAdd;
-            case COMMAND_403 -> watchSVC::watchY;
-            case COMMAND_404 -> watchSVC::watchRemove;
             case COMMAND_500 -> request -> rockScissorsPaper(request, arguments);
             case COMMAND_800 -> lottoService::checkBob;
         };

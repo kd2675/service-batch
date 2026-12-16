@@ -65,18 +65,4 @@ public class MusicEntity extends CommonDateEntity {
         this.lyrics = lyrics;
         this.pubDate = pubDate;
     }
-
-    public PlaylistEntity convertToPlaylistEntity(){
-        return PlaylistEntity.builder()
-                .musicId(this.id)
-                .slct(this.slct)
-                .no(this.no)
-                .title(this.title)
-                .singer(this.singer)
-                .album(this.album)
-                .lyrics(this.lyrics)
-                .pubDate(this.pubDate)
-                .youtubeLink(this.youtubeLink)
-                .build();
-    }
 }

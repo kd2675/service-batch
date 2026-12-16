@@ -1,5 +1,6 @@
 package com.service.batch.service.webhook.api.biz;
 
+import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
@@ -20,10 +21,21 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class WebhookCommandsTest {
     private final MattermostUtil mattermost = mock(MattermostUtil.class);
     private final MusicSVC music = mock(MusicSVC.class);
-    private final WatchSVC watch = mock(WatchSVC.class);
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
     private final LottoService lotto = mock(LottoService.class);
-    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, watch, search, lotto);
+    private final KospiReport kospi = mock(KospiReport.class);
+    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, kospi);
+
+    @ParameterizedTest
+    @CsvSource({"$kospi,''", "$k,5", "$코스피,30"})
+    void routesKospiCommands(String command, String period) {
+        WebhookDTO request = request(command + " " + period);
+        org.mockito.Mockito.when(kospi.render(period)).thenReturn("시황");
+
+        webhook.cmdCall(request);
+
+        verify(mattermost).sendWebhookChannel("시황", request);
+    }
 
     @ParameterizedTest
     @CsvSource({"$rsp 1, 1", "$rsp 4, 4", "$rockScissorsPaper 7, 7", "$rsp 100, 100"})
@@ -55,41 +67,47 @@ class WebhookCommandsTest {
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {"  \t  ", "$hs", "$hsa", "$hi", "$hd", "$hl", "$hotdealSearch", "$hotdealSearchApi",
-            "$hotdealAlimIns", "$hotdealAlimDel", "$hotdealAlimList"})
-    void handlesEmptyInputAndFormerHotdealCommandsAsUnknown(String text) {
+            "$hotdealAlimIns", "$hotdealAlimDel", "$hotdealAlimList",
+            "$playlist", "$pl", "$playlistAdd 1", "$pad 1", "$playlistRemove 1", "$prm 1",
+            "$watch", "$w", "$watchList", "$wl", "$watchAdd '영화' 10", "$wad '영화' 10",
+            "$watchY 2", "$wy 2", "$watchRemove 2", "$wrm 2"})
+    void handlesEmptyInputAndRemovedCommandsAsUnknown(String text) {
         WebhookDTO request = request(text);
 
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel("잘못된 입력입니다. 설명을 보시려면 [$c]를 입력해주세요", request);
-        verifyNoInteractions(music, watch, search, lotto);
+        verifyNoInteractions(music, search, lotto);
     }
 
     @Test
-    void helpShowsTheGameAndOmitsFormerHotdealCommands() {
+    void helpShowsTheGameAndOmitsRemovedCommands() {
         WebhookDTO request = request("$c");
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
 
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
-        assertThat(message.getValue()).contains("$rockScissorsPaper, $rsp", "$rsp 4", "$news, $n")
-                .doesNotContain("$hotdeal", "$hs", "$hi", "$hd", "$hl");
+        assertThat(message.getValue()).contains("$rockScissorsPaper, $rsp", "$rsp 4", "$news, $n", "$kospi, $k", "$코스피")
+                .doesNotContain("$hotdeal", "$hs", "$hi", "$hd", "$hl", "$playlist", "$watch");
     }
 
     @Test
-    void retainsMusicWatchAndLotteryHandlers() {
+    void retainsMusicAndLotteryHandlers() {
+        WebhookDTO random = request("$m");
+        WebhookDTO query = request("$ms '노래' 0 10");
         WebhookDTO song = request("$mp\t561");
-        WebhookDTO watchRequest = request("$watchAdd '영화' 80");
         WebhookDTO winning = request("$lotto");
 
+        webhook.cmdCall(random);
+        webhook.cmdCall(query);
         webhook.cmdCall(song);
-        webhook.cmdCall(watchRequest);
         webhook.cmdCall(winning);
 
         assertThat(song.getText()).isEqualTo("$mp 561");
+        verify(music).music(random);
+        verify(music).musicSearch(query);
         verify(music).musicPlay(song);
-        verify(watch).watchAdd(watchRequest);
         verify(lotto).checkBob(winning);
     }
 

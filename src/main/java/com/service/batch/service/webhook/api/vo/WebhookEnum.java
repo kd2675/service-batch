@@ -13,18 +13,11 @@ public enum WebhookEnum {
 
     COMMAND_200(200L, "$news", "$n", "최근 뉴스 검색 ($ㅜ). 예시 $n 미국이 중국에 AI 칩을 못 팔게 하는 조치 / $n 삼성전자,HBM4 0 5", "$ㅜ"),
 
+    COMMAND_201(201L, "$kospi", "$k", "코스피 시황 ($코스피). 최근 5·30거래일 추세는 $k 5 / $k 30", "$코스피"),
+
     COMMAND_300(300L, "$music", "$m", "전체 리스트 에서 랜덤으로 노래 추천."),
     COMMAND_301(301L, "$musicSearch", "$ms", "노래검색 ex)$musicSearch '노래' 0(pageNo) 10(pagePerCnt<=10)"),
     COMMAND_302(302L, "$musicPlay", "$mp", "뮤직 임베디드 ex)$musicPlay 561(musicSearch 번호)"),
-    COMMAND_303(303L, "$playlist", "$pl", "플레이리스트"),
-    COMMAND_304(304L, "$playlistAdd", "$pad", "플레이리스트 노래 추가 ex)playlistAdd 321(musicSearch 번호)"),
-    COMMAND_305(305L, "$playlistRemove", "$prm", "플레이리스트 노래 삭제 ex)playlistRemove 2(playlist id)"),
-
-    COMMAND_400(400L, "$watch", "$w", "추천 리스트 에서 랜덤으로 영화&미드&애니 추천."),
-    COMMAND_401(401L, "$watchList", "$wl", "추천 영화&미드&애니 리스트 ex)$watchList"),
-    COMMAND_402(402L, "$watchAdd", "$wad", "추천 영화&미드&애니 리스트 추가 ex)$watchAdd '제목' 10(평점)"),
-    COMMAND_403(403L, "$watchY", "$wy", "추천 영화&미드&애니 리스트 봣음 ex)$watchY 2(watchList id)"),
-    COMMAND_404(404L, "$watchRemove", "$wrm", "추천 영화&미드&애니 리스트 삭제 ex)$watchRemove 2(watchList id)"),
 
     COMMAND_500(500L, "$rockScissorsPaper", "$rsp", "번호 순서대로 가위·바위·보 무작위 배정. 예시 $rsp 4 (1~100명)"),
 

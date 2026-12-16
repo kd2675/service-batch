@@ -1,5 +1,6 @@
 package com.service.batch.service.webhook.api.biz;
 
+import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
 import com.service.batch.service.news.search.RecentNewsSearch;
@@ -23,8 +24,8 @@ import static org.mockito.Mockito.when;
 class WebhookNewsCommandsTest {
     private final MattermostUtil mattermost = mock(MattermostUtil.class);
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
-    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, mock(MusicSVC.class), mock(WatchSVC.class),
-            search, mock(LottoService.class));
+    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, mock(MusicSVC.class),
+            search, mock(LottoService.class), mock(KospiReport.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"$scn", "$scni 키워드", "$scnd 3", "$subscribeNews", "$subscribeNewsIns 키워드", "$subscribeNewsDel 3"})

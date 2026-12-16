@@ -5,9 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.service.batch.database.crawling.entity.MusicEntity;
-import com.service.batch.database.crawling.entity.PlaylistEntity;
 import com.service.batch.database.crawling.repository.MusicREP;
-import com.service.batch.database.crawling.repository.PlaylistREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.BugsApiUtil;
 import com.service.batch.utils.ChromeDriverConnUtil;
@@ -19,10 +17,6 @@ import io.micrometer.common.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.nodes.Document;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,7 +25,6 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -46,97 +39,10 @@ public class MusicSVCImpl implements MusicSVC {
     private final YoutubeApiUtil youtubeApiUtil;
 
     private final MusicREP musicREP;
-    private final PlaylistREP playlistREP;
 
     @Override
     public void notRun(WebhookDTO webhookDTO){
         mattermostUtil.sendWebhookChannel("잘못된 입력입니다. 설명을 보시려면 [$c]를 입력해주세요", webhookDTO);
-    }
-
-    //pageNo 있으면 차례로
-    //pageNo 없으면 랜덤
-    @Transactional(readOnly = true)
-    @Override
-    public void playlist(WebhookDTO webhookDTO) {
-        Integer pageNo = 0;
-        Integer pagePerCnt = 100;
-        Pageable pageable = PageRequest.of(pageNo, pagePerCnt, Sort.Direction.DESC, "id");
-
-        Page<PlaylistEntity> all = playlistREP.findAll(pageable);
-        List<PlaylistEntity> content = all.getContent();
-
-        if (!content.isEmpty()) {
-            mattermostUtil.sendWebhookChannel(this.convertMattermostStr(content), webhookDTO);
-        }
-    }
-
-    private String convertMattermostStr(List<PlaylistEntity> entities) {
-        StringBuilder sb = new StringBuilder();
-//        String header = "| id | title | singer | pubDate | youtube |\n";
-//        String line = "| :-:|:-:|:--:|:-:|:-: |\n";
-//        sb.append(header)
-//                .append(line);
-
-        entities.forEach(v -> {
-            sb.append("|");
-            sb.append(v.getId());
-            sb.append("|");
-            sb.append(v.getMusicId() != null ? v.getMusicId() : "-");
-            sb.append("|");
-            sb.append(v.getTitle());
-            sb.append("|");
-            sb.append(v.getSinger());
-            sb.append("|");
-            sb.append(v.getPubDate());
-            sb.append("|");
-            sb.append(v.getYoutubeLink() != null ? "[Link]" + "(" + v.getYoutubeLink() + ")" : "-");
-            sb.append("|");
-            sb.append("\n");
-        });
-
-        return sb.toString();
-    }
-
-    @Transactional
-    @Override
-    public void playlistAdd(WebhookDTO webhookDTO) {
-        try {
-            Long id = Long.valueOf(webhookDTO.getText().split(" ")[1]);
-
-            Optional<MusicEntity> musicEntity = musicREP.findById(id);
-            musicEntity.ifPresent((v) -> {
-                Optional<PlaylistEntity> byNo = playlistREP.findByNo(v.getNo());
-
-                byNo.ifPresentOrElse(
-                        (b) -> {
-
-                        },
-                        () -> {
-                            PlaylistEntity playlistEntity = v.convertToPlaylistEntity();
-                            playlistREP.save(playlistEntity);
-                        }
-                );
-            });
-            mattermostUtil.sendWebhookChannel("완료", webhookDTO);
-        } catch (Exception e) {
-            mattermostUtil.sendWebhookChannel("에러", webhookDTO);
-            log.error("playlistAdd error", e);
-        }
-    }
-
-    @Transactional
-    @Override
-    public void playlistRemove(WebhookDTO webhookDTO) {
-        try {
-            Long id = Long.valueOf(webhookDTO.getText().split(" ")[1]);
-
-            playlistREP.deleteById(id);
-
-            mattermostUtil.sendWebhookChannel("완료", webhookDTO);
-        } catch (Exception e) {
-            mattermostUtil.sendWebhookChannel("에러", webhookDTO);
-            log.error("playlistAdd error", e);
-        }
     }
 
     @Transactional
