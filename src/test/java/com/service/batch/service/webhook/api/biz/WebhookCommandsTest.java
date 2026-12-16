@@ -2,6 +2,9 @@ package com.service.batch.service.webhook.api.biz;
 
 import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
+import com.service.batch.service.market.MarketReport;
+import com.service.batch.service.market.StockReport;
+import com.service.batch.service.news.search.NewsTrends;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
@@ -25,10 +28,60 @@ class WebhookCommandsTest {
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
     private final LottoService lotto = mock(LottoService.class);
     private final KospiReport kospi = mock(KospiReport.class);
-    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, kospi);
+    private final MarketReport market = mock(MarketReport.class);
+    private final StockReport stock = mock(StockReport.class);
+    private final NewsTrends trends = mock(NewsTrends.class);
+    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, kospi, market, stock, trends);
+
+    @Test
+    void everyHelpAliasRoutesUnambiguously() {
+        for (WebhookEnum command : WebhookEnum.values()) {
+            for (String key : command.commandNames().split(", ")) {
+                assertThat(WebhookEnum.find(key)).as(key).contains(command);
+            }
+        }
+    }
+
+    @Test
+    void routesSevenNewCommandsAndKeepsArguments() {
+        org.mockito.Mockito.when(market.exchange()).thenReturn("환율표");
+        org.mockito.Mockito.when(market.gold()).thenReturn("금시세");
+        org.mockito.Mockito.when(market.movers()).thenReturn("등락률");
+        org.mockito.Mockito.when(stock.render("SK 하이닉스")).thenReturn("주가");
+        org.mockito.Mockito.when(trends.issues()).thenReturn("오늘 이슈");
+        org.mockito.Mockito.when(trends.rising()).thenReturn("증가 키워드");
+        assertReply("$환율", "환율표");
+        assertReply("$ㄴ SK 하이닉스", "주가");
+        assertReply("$i", "오늘 이슈");
+        assertReply("$급상승", "증가 키워드");
+        assertReply("$gold", "금시세");
+        assertReply("$ㅕ", "등락률");
+        org.mockito.Mockito.when(market.movers("나스닥")).thenReturn("나스닥 순위");
+        assertReply("$급등 나스닥", "나스닥 순위");
+        WebhookDTO dice = request("$ㅇ 2");
+        webhook.cmdCall(dice);
+        verify(mattermost).sendWebhookChannel(org.mockito.ArgumentMatchers.contains("주사위 2개"), eq(dice));
+    }
+
+    private void assertReply(String input, String expected) {
+        WebhookDTO request = request(input);
+        webhook.cmdCall(request);
+        verify(mattermost).sendWebhookChannel(expected, request);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$금", "$이슈", "$급상승"})
+    void rejectsExtraArguments(String command) {
+        WebhookDTO request = request(command + " 123");
+        webhook.cmdCall(request);
+        verify(mattermost).sendWebhookChannel(org.mockito.ArgumentMatchers.contains("사용법"), eq(request));
+        verifyNoInteractions(market, trends);
+    }
 
     @ParameterizedTest
     @CsvSource({
+            "$f,$ㄹ,$환율", "$s,$ㄴ,$주식", "$i,$ㅑ,$이슈", "$r,$ㄱ,$급상승",
+            "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등",
             "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피",
             "$m,$ㅡ,$음악", "$ms,$ㅡㄴ,$음악검색", "$mp,$ㅡㅔ,$음악재생",
             "$rsp,$ㄱ네,$가위바위보", "$lotto,$ㅣㅐㅅ새,$로또", "$c,$ㅊ,$도움말"
@@ -130,5 +183,26 @@ class WebhookCommandsTest {
         WebhookDTO request = new WebhookDTO();
         request.setText(text);
         return request;
+    }
+
+    @Test
+    void handlesMobileSpacesAndKeepsKoreanKeyboardAliases() {
+        org.mockito.Mockito.when(stock.render("삼성전자")).thenReturn("가격");
+        assertReply("$S\u00a0삼성전자", "가격");
+        assertReply("＄ㄴ　삼성전자", "가격");
+        var dice = request("$D ０３개");
+        webhook.cmdCall(dice);
+        verify(mattermost).sendWebhookChannel(org.mockito.ArgumentMatchers.contains("주사위 3개"), eq(dice));
+    }
+
+    @Test
+    void handlesDecomposedKoreanAndFullWidthMarketArguments() {
+        org.mockito.Mockito.when(market.movers("NASDAQ")).thenReturn("순위");
+        org.mockito.Mockito.when(stock.render("삼성전자")).thenReturn("시세");
+        org.mockito.Mockito.when(market.convert("10만원 달러")).thenReturn("환산");
+        assertReply(java.text.Normalizer.normalize("$주식 삼성전자", java.text.Normalizer.Form.NFD), "시세");
+        assertReply("$ᄂ 삼성전자", "시세");
+        assertReply("＄급등 ＮＡＳＤＡＱ", "순위");
+        assertReply("$환율 10만원\t달러", "환산");
     }
 }

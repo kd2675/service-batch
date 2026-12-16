@@ -5,6 +5,9 @@ import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
+import com.service.batch.service.market.MarketReport;
+import com.service.batch.service.market.StockReport;
+import com.service.batch.service.news.search.NewsTrends;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
@@ -15,12 +18,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientException;
 
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 @RequiredArgsConstructor
 @Service
@@ -35,6 +40,9 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     private final RecentNewsSearch recentNewsSearch;
     private final LottoService lottoService;
     private final KospiReport kospiReport;
+    private final MarketReport market;
+    private final StockReport stock;
+    private final NewsTrends trends;
 
     @Override
     public void notRun(WebhookDTO webhookDTO){
@@ -44,7 +52,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     @Transactional
     @Override
     public void cmdCall(WebhookDTO webhookDTO) {
-        String text = Objects.toString(webhookDTO.getText(), "").strip();
+        String text = Objects.toString(webhookDTO.getText(), "").replaceAll("\\p{Zs}", " ").strip();
         String[] parts = text.split("\\s+", 2);
         Optional<WebhookEnum> command = WebhookEnum.find(parts[0]);
         if (command.isEmpty()) {
@@ -52,7 +60,12 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             return;
         }
 
-        String arguments = parts.length == 2 ? parts[1] : "";
+        String input = parts.length == 2 ? parts[1] : "";
+        String arguments = switch (command.get()) {
+            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_500, COMMAND_501 ->
+                    Normalizer.normalize(input, Normalizer.Form.NFKC).replaceAll("\\s+", " ");
+            default -> input;
+        };
         webhookDTO.setText(parts.length == 2 ? parts[0] + " " + arguments : parts[0]);
         Consumer<WebhookDTO> handler = switch (command.get()) {
             case COMMAND -> this::help;
@@ -60,6 +73,15 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_101 -> this::uptime;
             case COMMAND_200 -> this::news;
             case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(kospiReport.render(arguments), request);
+            case COMMAND_202 -> request -> mattermostUtil.sendWebhookChannel(
+                    arguments.isEmpty() ? market.exchange() : market.convert(arguments), request);
+            case COMMAND_203 -> request -> mattermostUtil.sendWebhookChannel(stock.render(arguments), request);
+            case COMMAND_204 -> noArgs(parts[0], arguments, trends::issues);
+            case COMMAND_205 -> noArgs(parts[0], arguments, trends::rising);
+            case COMMAND_206 -> noArgs(parts[0], arguments, market::gold);
+            case COMMAND_207 -> request -> mattermostUtil.sendWebhookChannel(
+                    arguments.isEmpty() ? market.movers() : market.movers(arguments), request);
+            case COMMAND_501 -> request -> mattermostUtil.sendWebhookChannel(Dice.roll(arguments), request);
             case COMMAND_300 -> musicSVC::music;
             case COMMAND_301 -> musicSVC::musicSearch;
             case COMMAND_302 -> musicSVC::musicPlay;
@@ -67,6 +89,11 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_800 -> lottoService::checkBob;
         };
         handler.accept(webhookDTO);
+    }
+
+    private Consumer<WebhookDTO> noArgs(String command, String arguments, Supplier<String> report) {
+        return request -> mattermostUtil.sendWebhookChannel(arguments.isBlank() ? report.get()
+                : "사용법 `" + command + "` (추가 입력 없이 사용)", request);
     }
 
     private void rockScissorsPaper(WebhookDTO webhookDTO, String arguments) {

@@ -1,0 +1,65 @@
+package com.service.batch.service.market;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.concurrent.Semaphore;
+import org.springframework.web.client.RestClient;
+
+@Component
+class MarketClient {
+    private static final String NAVER = "https://api.stock.naver.com/";
+    private static final String DOMESTIC = "https://m.stock.naver.com/api/";
+    private final RestClient client;
+    private final Semaphore permits = new Semaphore(24);
+
+    MarketClient() {
+        var http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(900)).build();
+        var factory = new JdkClientHttpRequestFactory(http);
+        factory.setReadTimeout(1800);
+        client = RestClient.builder().requestFactory(factory).build();
+    }
+
+    JsonNode exchange(String symbol) {
+        return get(NAVER + "marketindex/exchange/FX_{symbol}KRW", symbol).path("exchangeInfo");
+    }
+
+    JsonNode search(String query) {
+        return get("https://ac.stock.naver.com/ac?q={query}&target=stock", query).path("items");
+    }
+
+    JsonNode quote(String code, boolean domestic) {
+        return get((domestic ? DOMESTIC : NAVER) + "stock/{code}/basic", code);
+    }
+
+    JsonNode history(String code, boolean domestic) {
+        return get((domestic ? DOMESTIC : NAVER) + "stock/{code}/price?pageSize=6&page=1", code);
+    }
+
+    private JsonNode get(String url, Object... args) {
+        if (!permits.tryAcquire()) throw new MarketCache.MissingQuote();
+        try {
+            JsonNode body = client.get().uri(url, args).retrieve().body(JsonNode.class);
+            if (body == null) throw new MarketCache.MissingQuote();
+            return body;
+        } finally {
+            permits.release();
+        }
+    }
+
+    JsonNode sessions(boolean domestic) {
+        return get((domestic ? DOMESTIC + "index/KOSPI" : NAVER + "index/.IXIC") + "/price?pageSize=10&page=1");
+    }
+
+    JsonNode metals() {
+        return get(NAVER + "marketindex/metals");
+    }
+
+    JsonNode ranking(boolean kospi, boolean gainers) {
+        String url = kospi ? DOMESTIC + "stocks/{direction}/KOSPI" : NAVER + "stock/exchange/NASDAQ/{direction}";
+        return get(url + "?page=1&pageSize=50", gainers ? "up" : "down").path("stocks");
+    }
+}

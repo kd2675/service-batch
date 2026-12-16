@@ -7,7 +7,7 @@ import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.enums.ChannelEnum;
 import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -16,16 +16,37 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClientException;
 
 @Slf4j
-@RequiredArgsConstructor
 @Service
 public class MattermostUtilImpl implements MattermostUtil {
-    private static final String MATTERMOST_SYSTEM_BOT_TOKEN = "dxzfhkdinpgn8pqxydwaro13fo";
+    private final String baseUrl;
+    private final String botToken;
 
     private final RestTemplate restTemplate;
     private final ResetPointREP resetPointREP;
     private final MattermostResetState mattermostResetState;
+
+    public MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
+                              @Value("${mattermost.base-url}") String baseUrl,
+                              @Value("${mattermost.system-bot-token}") String botToken) {
+        this.restTemplate = restTemplate;
+        this.resetPointREP = resetPointREP;
+        this.mattermostResetState = mattermostResetState;
+        this.baseUrl = baseUrl.replaceAll("/+$", "");
+        this.botToken = botToken;
+    }
+
+    private HttpHeaders headers() {
+        if (botToken.isBlank() || baseUrl.isBlank()) {
+            throw new IllegalStateException("Mattermost URL and system bot token must be configured");
+        }
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(botToken);
+        return headers;
+    }
 
     @Override
     public ResponseEntity<MattermostPostVO> send(String message, String channelId) {
@@ -33,9 +54,7 @@ public class MattermostUtilImpl implements MattermostUtil {
             throw new MattermostResetBlockedException(channelId);
         }
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(MATTERMOST_SYSTEM_BOT_TOKEN);
+        HttpHeaders headers = headers();
 
         // Request Body 설정
         JSONObject requestBody = new JSONObject();
@@ -47,10 +66,16 @@ public class MattermostUtilImpl implements MattermostUtil {
         HttpEntity<String> entity = new HttpEntity<>(requestBody.toString(), headers);
 
         // API 호출
-        String url = "http://kimd0.iptime.org:8066/api/v4/posts";
+        String url = baseUrl + "/api/v4/posts";
 
         try {
             ResponseEntity<MattermostPostVO> response = restTemplate.exchange(url, HttpMethod.POST, entity, MattermostPostVO.class);
+            var post = response.getBody();
+            if (response.getStatusCode().value() != 201 || post == null || post.getId() == null
+                    || post.getId().isBlank() || !channelId.equals(post.getChannelId())
+                    || !message.equals(post.getMessage()) || (post.getRootId() != null && !post.getRootId().isBlank())) {
+                throw new MattermostUnconfirmedException();
+            }
             return response;
         } catch (HttpClientErrorException | HttpServerErrorException e) {
             log.error("mattermost send error -> {}", e.toString());
@@ -67,14 +92,22 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     @Override
     public ResponseEntity<MattermostPostVO> sendWebhookChannel(String message, WebhookDTO webhookVO) {
-        String channelIdA = ChannelEnum.MATTERMOST_CHANNEL_BOB.getValue();
-        String channelIdB = ChannelEnum.MATTERMOST_CHANNEL_BOT.getValue();
-        if ("a".equals(webhookVO.getWebhookType())) {
-            return send(message, channelIdA);
-        } else if ("b".equals(webhookVO.getWebhookType())) {
-            return send(message, channelIdB);
+        String channel = switch (webhookVO.getWebhookType()) {
+            case "a" -> ChannelEnum.MATTERMOST_CHANNEL_BOB.getValue();
+            case "b" -> ChannelEnum.MATTERMOST_CHANNEL_BOT.getValue();
+            default -> throw new IllegalArgumentException("Unknown webhook type");
+        };
+        if (webhookVO.getDelivery() != WebhookDTO.Delivery.NOT_SENT) throw new MattermostUnconfirmedException();
+        try {
+            var response = send(message, channel);
+            webhookVO.confirmDelivery();
+            return response;
+        } catch (HttpClientErrorException rejected) {
+            throw rejected;
+        } catch (RestClientException | MattermostUnconfirmedException unknown) {
+            webhookVO.markUnconfirmed();
+            throw new MattermostUnconfirmedException();
         }
-        return null;
     }
 
     @Override
@@ -121,9 +154,7 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     @Override
     public ResponseEntity<MattermostChannelVO> selectAllChannel(String channelId) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(MATTERMOST_SYSTEM_BOT_TOKEN);
+        HttpHeaders headers = headers();
 
         // Request Body 설정
         JSONObject requestBody = new JSONObject();
@@ -132,7 +163,7 @@ public class MattermostUtilImpl implements MattermostUtil {
         HttpEntity<String> entity = new HttpEntity<>(requestBody.toString(), headers);
 
         // API 호출
-        String url = "http://kimd0.iptime.org:8066/api/v4/channels/" + channelId + "/posts?page=0&per_page=100";
+        String url = baseUrl + "/api/v4/channels/" + channelId + "/posts?page=0&per_page=100";
 
         try {
             ResponseEntity<MattermostChannelVO> response = restTemplate.exchange(url, HttpMethod.GET, entity, MattermostChannelVO.class);
@@ -154,9 +185,7 @@ public class MattermostUtilImpl implements MattermostUtil {
     }
 
     private ResponseEntity delete(String sentId, boolean saveResetPoint) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(MATTERMOST_SYSTEM_BOT_TOKEN);
+        HttpHeaders headers = headers();
 
         // Request Body 설정
         JSONObject requestBody = new JSONObject();
@@ -165,7 +194,7 @@ public class MattermostUtilImpl implements MattermostUtil {
         HttpEntity<String> entity = new HttpEntity<>(requestBody.toString(), headers);
 
         // API 호출
-        String url = "http://kimd0.iptime.org:8066/api/v4/posts/" + sentId;
+        String url = baseUrl + "/api/v4/posts/" + sentId;
 
         try {
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.DELETE, entity, String.class);

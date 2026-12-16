@@ -10,6 +10,7 @@ import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.BugsApiUtil;
 import com.service.batch.utils.ChromeDriverConnUtil;
 import com.service.batch.utils.MattermostUtil;
+import com.service.batch.utils.MattermostUnconfirmedException;
 import com.service.batch.utils.YoutubeApiUtil;
 import com.service.batch.utils.vo.BugsApiListVO;
 import com.service.batch.utils.vo.BugsApiVO;
@@ -26,6 +27,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -45,20 +47,26 @@ public class MusicSVCImpl implements MusicSVC {
         mattermostUtil.sendWebhookChannel("잘못된 입력입니다. 설명을 보시려면 [$c]를 입력해주세요", webhookDTO);
     }
 
+    private static final Pattern SEARCH = Pattern.compile(
+            "\\S+\\s+(?:(['\"])(.+?)\\1|([^'\"\\s]\\S*))(?:\\s+([0-9]{1,10})\\s+([0-9]{1,10}))?");
+
     @Transactional
     @Override
     public void musicSearch(WebhookDTO webhookDTO) {
+        var match = SEARCH.matcher(webhookDTO.getText().strip());
+        if (!match.matches() || (match.group(2) != null && match.group(2).isBlank())) {
+            mattermostUtil.sendWebhookChannel("사용법 `$음악검색 '노래 제목' 0 5`", webhookDTO);
+            return;
+        }
+        String searchText = match.group(2) == null ? match.group(3) : match.group(2).strip();
+        long page = match.group(4) == null ? 0 : Long.parseLong(match.group(4));
+        long size = match.group(5) == null ? 5 : Long.parseLong(match.group(5));
+        if (page >= Integer.MAX_VALUE || size == 0) {
+            mattermostUtil.sendWebhookChannel("사용법 `$음악검색 '노래 제목' 0 5` (페이지 0부터, 최대 10건)", webhookDTO);
+            return;
+        }
         try {
-            String[] split = parseSplitText(webhookDTO.getText());
-            if (split.length < 2 || split.length > 4) {
-                this.notRun(webhookDTO);
-                return;
-            }
-
-            String searchText = split[1];
-            int[] pagingInfo = getPagingInfo(split);
-
-            ResponseEntity<String> conn = bugsApiUtil.conn("track", searchText, pagingInfo[0], pagingInfo[1]);
+            ResponseEntity<String> conn = bugsApiUtil.conn("track", searchText, (int) page + 1, (int) Math.min(size, 10));
             BugsApiVO bugsApiVO = parseResponse(conn.getBody());
 
             List<MusicEntity> musicList = bugsApiVO.getList().stream()
@@ -67,39 +75,15 @@ public class MusicSVCImpl implements MusicSVC {
 
             if (!musicList.isEmpty()) {
                 mattermostUtil.sendWebhookChannel(this.mattermostConvertMsg(musicList), webhookDTO);
+            } else {
+                mattermostUtil.sendWebhookChannel("검색된 음악이 없습니다.", webhookDTO);
             }
+        } catch (MattermostUnconfirmedException e) {
+            throw e;
         } catch (Exception e) {
             this.notRun(webhookDTO);
             log.error("Error in musicSearch", e);
         }
-    }
-
-    private String[] parseSplitText(String text) {
-        if (text.contains("'") && text.length() == text.replace("'", "").length() + 2) {
-            return text.split("'");
-        } else if (text.contains("\"") && text.length() == text.replace("\"", "").length() + 2) {
-            return text.split("\"");
-        } else {
-            if(text.split(" ")[1].startsWith("'") && text.split(" ")[1].endsWith("\"")){
-                throw new RuntimeException("parseSplitText error");
-            }
-            if(text.split(" ")[1].startsWith("\"") && text.split(" ")[1].endsWith("'")){
-                throw new RuntimeException("parseSplitText error");
-            }
-            return text.split(" ");
-        }
-    }
-
-    private int[] getPagingInfo(String[] split) {
-        int pageNo = 1, pagePerCnt = 5;
-        if (split.length >= 3) {
-            String[] paging = split[2].trim().split(" ");
-            if (paging.length == 2) {
-                pageNo = Integer.parseInt(paging[0]) + 1;
-                pagePerCnt = Math.min(Integer.parseInt(paging[1]), 10);
-            }
-        }
-        return new int[]{pageNo, pagePerCnt};
     }
 
     private BugsApiVO parseResponse(String body) throws JsonProcessingException {
@@ -185,18 +169,26 @@ public class MusicSVCImpl implements MusicSVC {
 
     @Override
     public void musicPlay(WebhookDTO webhookDTO) {
-        Long id = Long.valueOf(webhookDTO.getText().split(" ")[1]);
+        String[] parts = webhookDTO.getText().strip().split("\\s+", 2);
+        long id;
+        try {
+            id = parts.length == 2 && parts[1].matches("[0-9]{1,19}") ? Long.parseLong(parts[1]) : 0;
+        } catch (NumberFormatException overflow) {
+            id = 0;
+        }
+        if (id <= 0) {
+            mattermostUtil.sendWebhookChannel("사용법 `$음악재생 561` (음악 검색 결과의 번호)", webhookDTO);
+            return;
+        }
 
         musicREP.findTop1ByIdOrderByIdDesc(id).ifPresentOrElse(
                 (musicEntity) -> {
                     String youtubeLink = musicEntity.getYoutubeLink();
 
-                    String str = youtubeLink;
-                    mattermostUtil.sendWebhookChannel(str, webhookDTO);
+                    mattermostUtil.sendWebhookChannel(youtubeLink == null || youtubeLink.isBlank()
+                            ? "재생 링크가 없습니다." : youtubeLink, webhookDTO);
                 },
-                () -> {
-
-                }
+                () -> mattermostUtil.sendWebhookChannel("해당 음악이 없습니다.", webhookDTO)
         );
     }
 
@@ -213,9 +205,7 @@ public class MusicSVCImpl implements MusicSVC {
                     String str = title + " " + singer + " " + pubDate + " " + youtubeLink;
                     mattermostUtil.sendWebhookChannel(str, webhookDTO);
                 },
-                () -> {
-
-                }
+                () -> mattermostUtil.sendWebhookChannel("해당 음악이 없습니다.", webhookDTO)
         );
     }
 

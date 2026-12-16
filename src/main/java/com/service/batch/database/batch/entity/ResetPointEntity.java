@@ -25,7 +25,6 @@ public class ResetPointEntity extends CommonDateEntity {
     @Column(name = "point_id", nullable = false)
     private int pointId;
 
-    @ColumnDefault("")
     @Column(name = "point_explain", nullable = true, length = 255, updatable = false)
     private String pointExplain;
 

@@ -1,6 +1,7 @@
 package com.service.batch.database.crawling.repository;
 
 import com.service.batch.database.crawling.entity.NewsEntity;
+import com.service.batch.database.crawling.dto.NewsHeadline;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -13,6 +14,13 @@ import java.util.List;
 
 @Repository
 public interface NewsREP extends JpaRepository<NewsEntity, Long> {
+    @Query("""
+            select new com.service.batch.database.crawling.dto.NewsHeadline(n.title, n.link, n.pubDate, n.company)
+            from NewsEntity n where n.pubDate >= :start and n.pubDate < :end
+            order by n.pubDate desc, n.id desc
+            """)
+    List<NewsHeadline> headlines(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+
     List<NewsEntity> findTop10By();
     List<NewsEntity> findTop15BySendYnOrderByIdDesc(String sendYn);
     List<NewsEntity> findTop15BySendYnAndCategoryInOrderByIdDesc(

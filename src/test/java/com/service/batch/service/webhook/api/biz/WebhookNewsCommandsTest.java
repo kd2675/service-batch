@@ -3,6 +3,9 @@ package com.service.batch.service.webhook.api.biz;
 import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
+import com.service.batch.service.market.MarketReport;
+import com.service.batch.service.market.StockReport;
+import com.service.batch.service.news.search.NewsTrends;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.MattermostUtil;
@@ -25,7 +28,8 @@ class WebhookNewsCommandsTest {
     private final MattermostUtil mattermost = mock(MattermostUtil.class);
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
     private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, mock(MusicSVC.class),
-            search, mock(LottoService.class), mock(KospiReport.class));
+            search, mock(LottoService.class), mock(KospiReport.class),
+            mock(MarketReport.class), mock(StockReport.class), mock(NewsTrends.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"$scn", "$scni 키워드", "$scnd 3", "$subscribeNews", "$subscribeNewsIns 키워드", "$subscribeNewsDel 3"})

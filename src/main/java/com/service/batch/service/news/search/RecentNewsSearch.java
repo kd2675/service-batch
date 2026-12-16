@@ -15,6 +15,7 @@ import java.util.List;
 public class RecentNewsSearch {
     private final boolean enabled;
     private final RestClient client;
+    private final RestClient marketClient;
 
     public RecentNewsSearch(@Value("${news.search.enabled:false}") boolean enabled,
                             @Value("${news.search.url:http://news-search:18081}") String url,
@@ -23,13 +24,26 @@ public class RecentNewsSearch {
             throw new IllegalArgumentException("news.search.read-timeout-ms must be positive");
         }
         this.enabled = enabled;
+        client = client(url, readTimeoutMs);
+        marketClient = client(url, Math.min(readTimeoutMs, 1800));
+    }
+
+    private static RestClient client(String url, int readTimeoutMs) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(400);
         factory.setReadTimeout(readTimeoutMs);
-        this.client = RestClient.builder().baseUrl(url).requestFactory(factory).build();
+        return RestClient.builder().baseUrl(url).requestFactory(factory).build();
     }
 
     public List<NewsEntity> search(RecentNewsQuery request) {
+        return search(client, request);
+    }
+
+    public List<NewsEntity> marketHeadlines(RecentNewsQuery request) {
+        return search(marketClient, request);
+    }
+
+    private List<NewsEntity> search(RestClient client, RecentNewsQuery request) {
         if (!enabled) {
             throw new RestClientException("News search API is disabled");
         }

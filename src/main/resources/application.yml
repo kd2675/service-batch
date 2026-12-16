@@ -89,6 +89,8 @@ batch:
     enabled: ${BATCH_DURABLE_DISPATCH_ENABLED:false}
 
 mattermost:
+  base-url: ${MATTERMOST_BASE_URL:http://kimd0.iptime.org:8066}
+  system-bot-token: ${MATTERMOST_SYSTEM_BOT_TOKEN:}
   automatic-channel-reset-enabled: ${MATTERMOST_AUTOMATIC_CHANNEL_RESET_ENABLED:false}
 
 news:
@@ -96,3 +98,7 @@ news:
     enabled: ${NEWS_SEARCH_ENABLED:false}
     url: ${NEWS_SEARCH_URL:http://news-search:18081}
     read-timeout-ms: ${NEWS_SEARCH_READ_TIMEOUT_MS:27000}
+
+webhook:
+  shared-delivery:
+    enabled: ${WEBHOOK_SHARED_DELIVERY_ENABLED:false}

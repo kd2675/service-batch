@@ -104,6 +104,9 @@ class ServiceBatchApplicationTest {
             StepSynchronizationManager.release();
         }
 
+        LocalDateTime publication = existing.getPubDate();
+        assertThat(news.headlines(publication, publication.plusHours(1))).hasSize(2);
+        assertThat(news.headlines(publication.minusHours(1), publication)).isEmpty();
         assertThat(news.findAll()).extracting(NewsEntity::getTitle).containsExactlyInAnyOrder("original", "fresh");
         verify(namedLock).holdUntilTransactionCompletes("service-batch:news-insert");
     }
@@ -127,5 +130,12 @@ class ServiceBatchApplicationTest {
                 }
             };
         }
+    }
+
+    @Test
+    void createsResetPointTable() {
+        var dataSource = context.getBean("batchMasterDatasource", javax.sql.DataSource.class);
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        assertThat(jdbc.queryForList("SELECT point_explain FROM RESET_POINT WHERE 1=0")).isEmpty();
     }
 }

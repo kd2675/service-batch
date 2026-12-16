@@ -19,7 +19,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class MattermostDeletionTest {
     private final RestTemplate http = new RestTemplate();
     private final ResetPointREP resetPoints = mock(ResetPointREP.class);
-    private final MattermostUtilImpl mattermost = new MattermostUtilImpl(http, resetPoints, mock(MattermostResetState.class));
+    private final MattermostUtilImpl mattermost = new MattermostUtilImpl(http, resetPoints, mock(MattermostResetState.class),
+            "http://mattermost.test/", "test-token");
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(http).build();
 
     @Test

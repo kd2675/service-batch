@@ -67,7 +67,7 @@ class KospiReportTest {
     @Test
     void overviewUsesPreviousCloseOfOldestDayAndLinksNews() {
         setupMarket();
-        when(news.search(new RecentNewsQuery("코스피", List.of("코스피"), 0, 3))).thenReturn(List.of(
+        when(news.marketHeadlines(new RecentNewsQuery("코스피", List.of("코스피"), 0, 3))).thenReturn(List.of(
                 NewsEntity.builder().title("코스피 상승").link("https://example.org/news").pubDate(DATE.atTime(10, 0)).build()));
         assertThat(report.render("")).contains("1,060.00", "전일 종가 1,059.00", "시가 대비 +0.95%",
                 "개인 +1,200 · 외국인 -900 · 기관 -300", "상승 50 · 하락 40 · 보합 10",
@@ -91,7 +91,7 @@ class KospiReportTest {
         when(market.indicators()).thenReturn(JSON.objectNode().set("dealTrendInfo",
                 JSON.objectNode().put("bizdate", "20261215").put("personalValue", "123")));
         when(market.prices(1)).thenReturn(prices(1));
-        when(news.search(any())).thenThrow(new RestClientException("disabled"));
+        when(news.marketHeadlines(any())).thenThrow(new RestClientException("disabled"));
         when(market.dollar()).thenThrow(new RestClientException("timeout"));
         assertThat(report.render("")).contains("1,060.00", "순매수(억원) 확인 불가", "30거래일 추세 확인 불가",
                 "원/달러 확인 불가", "뉴스**\n확인 불가");

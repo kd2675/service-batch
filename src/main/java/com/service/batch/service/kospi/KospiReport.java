@@ -122,7 +122,7 @@ public class KospiReport {
 
     private String headlines() {
         var query = new RecentNewsQuery("코스피", List.of("코스피"), 0, 3);
-        String articles = news.search(query).stream()
+        String articles = news.marketHeadlines(query).stream()
                 .filter(n -> n.getTitle() != null && n.getPubDate() != null && n.getLink() != null)
                 .filter(n -> n.getLink().matches("https?://[^\\s<>]+"))
                 .map(n -> "- " + SHORT.format(n.getPubDate()) + " [" + n.getTitle().replaceAll("[\\[\\]\\\\@\\r\\n]", " ")
