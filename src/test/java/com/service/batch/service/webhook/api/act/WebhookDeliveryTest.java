@@ -82,4 +82,17 @@ class WebhookDeliveryTest {
         a.expire();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM WEBHOOK_DELIVERY", Integer.class)).isZero();
     }
+
+    @Test
+    void routesByEndpointRegardlessOfIncomingChannelKey() {
+        var bob = request("same");
+        var bot = request("same");
+        bob.setWebhookType("bot");
+        bot.setWebhookType("bob");
+        controller.webhook(bob);
+        controller.command(bot);
+        assertThat(bob.getWebhookType()).isEqualTo("bob");
+        assertThat(bot.getWebhookType()).isEqualTo("bot");
+        verify(commands, times(2)).cmdCall(any());
+    }
 }

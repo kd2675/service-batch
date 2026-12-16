@@ -29,7 +29,7 @@ class MattermostDeliveryTest {
                     .andExpect(jsonPath("$.root_id").doesNotExist())
                     .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON).body("{\"id\":\"reply\",\"channel_id\":\"" + channel.getValue() + "\",\"message\":\"테스트\"}"));
         }
-        for (String type : new String[]{"a", "b"}) {
+        for (String type : new String[]{"bob", "bot"}) {
             var request = new WebhookDTO();
             request.setChannelId("unrelated");
             request.setPostId("parent");
@@ -83,5 +83,16 @@ class MattermostDeliveryTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThat(new MattermostConfigurationHealth(env, "http://test", "token", false).health().getStatus())
                 .isEqualTo(org.springframework.boot.actuate.health.Status.UP);
+    }
+
+    @Test
+    void webhookKeysKeepExistingDestinationsAndDeliveryPrefixes() {
+        for (var destination : new ChannelEnum[]{ChannelEnum.MATTERMOST_CHANNEL_BOB, ChannelEnum.MATTERMOST_CHANNEL_BOT}) {
+            assertThat(ChannelEnum.webhookChannel(destination.getKey())).isSameAs(destination);
+            assertThat(ChannelEnum.webhookChannel(destination.deliveryPrefix())).isSameAs(destination);
+        }
+        assertThat(ChannelEnum.webhookChannel("a").getKey()).isEqualTo("bob");
+        assertThat(ChannelEnum.webhookChannel("b").getKey()).isEqualTo("bot");
+        assertThatThrownBy(() -> ChannelEnum.webhookChannel("news")).isInstanceOf(IllegalArgumentException.class);
     }
 }

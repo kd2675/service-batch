@@ -8,7 +8,7 @@ import lombok.Getter;
 public enum ChannelEnum {
 
     MATTERMOST_CHANNEL_BOB(6L, "bob", "ao4inqs76jf4bqsw3ukyj84tyw"),
-    MATTERMOST_CHANNEL_BOT(7L, "bob", "py5k9sbz1f8udfa5fgj9abcjsw"),
+    MATTERMOST_CHANNEL_BOT(7L, "bot", "py5k9sbz1f8udfa5fgj9abcjsw"),
 
 
     MATTERMOST_CHANNEL_COIN(0L, "coin", "49te3so5pirzubzrwis4h39uya"),
@@ -21,4 +21,19 @@ public enum ChannelEnum {
     private Long id;
     private String key;
     private String value;
+
+    public static ChannelEnum webhookChannel(String key) {
+        if (MATTERMOST_CHANNEL_BOB.key.equals(key) || "a".equals(key)) return MATTERMOST_CHANNEL_BOB;
+        if (MATTERMOST_CHANNEL_BOT.key.equals(key) || "b".equals(key)) return MATTERMOST_CHANNEL_BOT;
+        throw new IllegalArgumentException("Unknown webhook channel");
+    }
+
+    // Preserve the existing delivery keys while old and new workers share the database.
+    public String deliveryPrefix() {
+        return switch (this) {
+            case MATTERMOST_CHANNEL_BOB -> "a";
+            case MATTERMOST_CHANNEL_BOT -> "b";
+            default -> throw new IllegalArgumentException("Not a webhook channel");
+        };
+    }
 }

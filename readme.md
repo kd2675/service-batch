@@ -38,6 +38,17 @@
 
 운영 서버의 `service-batch` 폴더에서 `.env.example`을 참고해 `.env`에 계정값을 설정합니다. `.env`의 권한은 `0600`으로 유지합니다. Docker Compose가 이 파일에서 `LOTTO_USERNAME`과 `LOTTO_PASSWORD`를 읽습니다. 로컬에서 Gradle로 실행할 때는 두 값을 실행 환경변수로 전달합니다.
 
+### 배포 전 인증정보 확인
+
+운영과 백업 컨테이너는 각 호스트의 `service-batch/.env` 또는 `SERVICE_BATCH_ENV_FILE`에 지정한 파일을 읽습니다. Compose에서 raw 형식을 사용하므로 각 줄에 따옴표 없이 `이름=값`을 입력합니다. 로컬 Gradle과 IDE에서는 실행 환경변수로 전달합니다.
+
+- `DB_USERNAME`과 `DB_PASSWORD`는 로컬 및 Config Server의 service-batch 데이터소스에서 사용합니다. 운영과 백업 환경에 먼저 등록하고 Config Server 변경을 반영합니다.
+- `INTERNAL_AUTH_HEADER_VALUE`는 게이트웨이가 워커에 전달하는 Auth-header 값과 일치해야 합니다. 비어 있으면 인증이 필요한 요청은 401로 거절됩니다.
+- `NAVER_API_CLIENT_ID`와 `NAVER_API_CLIENT_SECRET`이 없으면 네이버 뉴스 수집을 수행할 수 없습니다.
+- `MATTERMOST_BOT_OUTGOING_WEBHOOK_TOKEN`과 `MATTERMOST_BOB_OUTGOING_WEBHOOK_TOKEN`은 각각의 수신 웹훅 인증에 사용합니다. 발송용 시스템 봇 토큰과 별개입니다.
+
+설정 변경은 컨테이너 재생성 시 적용됩니다. 배포 전 `bash deploy/check-credentials.sh`로 필수 항목을 확인합니다. 이 검사는 값의 유효성이나 외부 서비스의 접속 성공 여부를 확인하지 않습니다.
+
 ### Mattermost 웹훅 배포 설정
 
 - 배포 전에 각 서비스 인스턴스의 `.env` 또는 `SERVICE_BATCH_ENV_FILE`이 지정한 파일에 `MATTERMOST_SYSTEM_BOT_TOKEN`을 설정합니다. prod, prod-backup 또는 배치 디스패치 활성화 환경에서 토큰이 없거나 주소가 잘못된 경우 시작을 중단합니다. 상태 확인은 설정 유효성만 검사합니다.

@@ -92,11 +92,7 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     @Override
     public ResponseEntity<MattermostPostVO> sendWebhookChannel(String message, WebhookDTO webhookVO) {
-        String channel = switch (webhookVO.getWebhookType()) {
-            case "a" -> ChannelEnum.MATTERMOST_CHANNEL_BOB.getValue();
-            case "b" -> ChannelEnum.MATTERMOST_CHANNEL_BOT.getValue();
-            default -> throw new IllegalArgumentException("Unknown webhook type");
-        };
+        String channel = ChannelEnum.webhookChannel(webhookVO.getWebhookType()).getValue();
         if (webhookVO.getDelivery() != WebhookDTO.Delivery.NOT_SENT) throw new MattermostUnconfirmedException();
         try {
             var response = send(message, channel);

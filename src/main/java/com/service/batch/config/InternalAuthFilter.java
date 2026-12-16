@@ -4,6 +4,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -15,7 +16,11 @@ import java.io.IOException;
 @Order(1)
 public class InternalAuthFilter extends OncePerRequestFilter {
     private static final String AUTH_HEADER = "Auth-header";
-    private static final String INTERNAL_AUTH_HEADER_VALUE = "second";
+    private final String expectedHeader;
+
+    public InternalAuthFilter(@Value("${INTERNAL_AUTH_HEADER_VALUE:}") String expectedHeader) {
+        this.expectedHeader = expectedHeader;
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -26,7 +31,7 @@ public class InternalAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (!INTERNAL_AUTH_HEADER_VALUE.equals(request.getHeader(AUTH_HEADER))) {
+        if (expectedHeader.isBlank() || !expectedHeader.equals(request.getHeader(AUTH_HEADER))) {
             response.setStatus(HttpStatus.UNAUTHORIZED.value());
             return;
         }

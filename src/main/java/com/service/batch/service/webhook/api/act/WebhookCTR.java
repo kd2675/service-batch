@@ -2,6 +2,7 @@ package com.service.batch.service.webhook.api.act;
 
 
 import com.service.batch.service.ReportCache;
+import com.service.batch.utils.enums.ChannelEnum;
 import com.service.batch.service.webhook.api.biz.WebhookCMD;
 import com.service.batch.utils.MattermostUnconfirmedException;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
@@ -54,9 +55,7 @@ public class WebhookCTR {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        webhookDTO.setWebhookType("a");
-
-        return dispatch(webhookDTO);
+        return dispatch(webhookDTO, ChannelEnum.MATTERMOST_CHANNEL_BOB);
     }
 
     @PostMapping("/cmd")
@@ -65,19 +64,18 @@ public class WebhookCTR {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        webhookDTO.setWebhookType("b");
-
-        return dispatch(webhookDTO);
+        return dispatch(webhookDTO, ChannelEnum.MATTERMOST_CHANNEL_BOT);
     }
 
-    private ResponseEntity<HashMap<String, String>> dispatch(WebhookDTO request) {
+    private ResponseEntity<HashMap<String, String>> dispatch(WebhookDTO request, ChannelEnum destination) {
+        request.setWebhookType(destination.getKey());
         String id = request.getPostId();
         boolean confirmed;
         if (id == null || id.isBlank()) {
             confirmed = execute(request);
         } else {
             if (!id.matches("[a-zA-Z0-9_-]{1,64}")) return ResponseEntity.badRequest().build();
-            String key = request.getWebhookType() + ":" + id;
+            String key = destination.deliveryPrefix() + ":" + id;
             confirmed = shared == null ? delivered.get(key, () -> execute(request))
                     : shared.dispatch(key, () -> execute(request));
         }
