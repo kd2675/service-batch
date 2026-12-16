@@ -12,15 +12,19 @@ import com.service.batch.utils.MattermostUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+
+import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class WebhookCommandsTest {
     private final MattermostUtil mattermost = mock(MattermostUtil.class);
@@ -148,28 +152,62 @@ class WebhookCommandsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"$c", "$ㅊ", "$도움말"})
-    void helpGroupsCommandsByTopicAndSeparatesExamples(String command) {
-        WebhookDTO request = request(command);
-        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-
-        webhook.cmdCall(request);
-
-        verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
-        String help = message.getValue();
+    @ValueSource(strings = {"$c", "$ㅊ", "$도움말", "$command", "$도움말 전체"})
+    void overviewShowsOneKoreanInvocationPerCommandGroupedByTopic(String input) {
+        String help = helpReply(input);
         assertThat(help).containsSubsequence(
-                        "**출퇴근**", "$t,", "$ut,",
-                        "**뉴스**", "$news,", "$issue,", "$rising,",
-                        "**주식**", "$kospi,", "$stock,", "$movers,",
-                        "**환율·귀금속**", "$exchange,", "$gold,",
-                        "**음악**", "$music,", "$musicSearch,", "$musicPlay,",
-                        "**게임·로또**", "$rockScissorsPaper,", "$dice,", "$lottoSearch,",
-                        "**도움말**", "$command,")
-                .contains("$kospi, $k, $ㅏ, $코스피", "$ㅡㄴ", "$ㄱ네", "$로또", "\n  예시 `$rsp 4`")
-                .doesNotContain("$hotdeal", "$hs", "$hi", "$hd", "$hl", "$playlist", "$watch");
-        for (WebhookEnum entry : WebhookEnum.values()) {
-            assertThat(help).containsOnlyOnce("- `" + entry.commandNames() + "`");
+                        "`$도움말`", "`$도움말 음악검색`",
+                        "**출퇴근**", "`$퇴근`", "`$출근`",
+                        "**뉴스**", "`$뉴스 반도체`", "`$이슈`", "`$급상승`",
+                        "**주식**", "`$코스피`", "`$주식 삼성전자`", "`$급등`",
+                        "**환율·귀금속**", "`$환율`", "`$금`",
+                        "**음악**", "`$음악`", "`$음악검색 아이유 밤편지`", "`$음악재생 561`",
+                        "**게임·로또**", "`$가위바위보 4`", "`$주사위`", "`$로또`")
+                .doesNotContain("$kospi", "$ㅡㄴ", "$ㄱ네", "$코스피 30", "$hotdeal", "$playlist", "$watch");
+        var names = help.lines().filter(line -> line.startsWith("- `"))
+                .map(line -> line.split("`")[1].split(" ")[0]).toList();
+        assertThat(names).containsExactlyInAnyOrderElementsOf(Arrays.stream(WebhookEnum.values())
+                .filter(command -> command != WebhookEnum.COMMAND).map(WebhookEnum::getKoreanName).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$도움말 음악검색", "$c $ms", "$command MUSICSEARCH", "$ㅊ ㅡㄴ", "＄도움말　＄ＭＳ"})
+    void detailAcceptsNamesAndAliasesWithOrWithoutPrefix(String input) {
+        assertThat(helpReply(input)).containsSubsequence("**$음악검색**", "**사용 예시**",
+                        "`$음악검색 아이유 밤편지`", "`$음악검색 '아이유 밤편지' 0 10`",
+                        "**별칭**", "`$musicSearch`", "`$ms`", "`$ㅡㄴ`")
+                .doesNotContain("$음악재생", "$로또");
+    }
+
+    @ParameterizedTest
+    @EnumSource(WebhookEnum.class)
+    void detailShowsEveryRegisteredAliasAndExampleWithoutRunningTheCommand(WebhookEnum command) {
+        String name = command.getKoreanName();
+        String detail = helpReply("$도움말 " + name);
+        assertThat(detail).startsWith("**" + name + "**").contains(command.getValue());
+        command.names().filter(alias -> !alias.equals(name)).forEach(alias -> {
+            assertThat(detail).contains("`" + alias + "`");
+            assertThat(WebhookHelp.render(alias)).isEqualTo(detail);
+        });
+        for (var example : command.getExamples()) {
+            assertThat(detail).contains("`" + example.invocation(name) + "`", example.description());
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$도움말 @all", "$도움말 로또 123"})
+    void unknownDetailPointsToOverviewWithoutRepeatingInput(String input) {
+        assertThat(helpReply(input)).contains("명령어를 찾지 못했습니다", "`$도움말`").doesNotContain("@all", "123");
+    }
+
+    private String helpReply(String input) {
+        WebhookDTO request = request(input);
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        webhook.cmdCall(request);
+        verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
+        verifyNoMoreInteractions(mattermost);
+        verifyNoInteractions(music, search, lotto, kospi, market, stock, trends);
+        return message.getValue();
     }
 
     @Test

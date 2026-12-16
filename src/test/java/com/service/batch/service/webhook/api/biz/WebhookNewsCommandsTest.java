@@ -50,7 +50,7 @@ class WebhookNewsCommandsTest {
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel(help.capture(), eq(request));
-        assertThat(help.getValue()).contains("$news, $n").doesNotContain("$subscribeNews", "$scn");
+        assertThat(help.getValue()).contains("`$뉴스 반도체`").doesNotContain("$subscribeNews", "$scn");
     }
 
     @ParameterizedTest

@@ -11,7 +11,6 @@ import com.service.batch.service.news.search.NewsTrends;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
-import com.service.batch.service.webhook.api.vo.WebhookEnum.Category;
 import com.service.batch.utils.MattermostUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -182,23 +181,8 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
 
     @Override
     public void help(WebhookDTO webhookDTO) {
-        Map<Category, List<WebhookEnum>> groups = new EnumMap<>(Category.class);
-        for (WebhookEnum command : WebhookEnum.values()) {
-            groups.computeIfAbsent(command.getCategory(), category -> new ArrayList<>()).add(command);
-        }
-
-        StringBuilder message = new StringBuilder();
-        groups.forEach((category, commands) -> {
-            if (!message.isEmpty()) message.append("\n\n");
-            message.append("**").append(category.getTitle()).append("**\n");
-            for (WebhookEnum command : commands) {
-                message.append("\n- `").append(command.commandNames()).append("` · ").append(command.getValue());
-                if (!command.getExamples().isEmpty()) {
-                    message.append("  \n  예시 `").append(String.join("` · `", command.getExamples())).append("`");
-                }
-            }
-        });
-        mattermostUtil.sendWebhookChannel(message.toString(), webhookDTO);
+        String[] parts = Objects.toString(webhookDTO.getText(), "").strip().split("\\s+", 2);
+        mattermostUtil.sendWebhookChannel(WebhookHelp.render(parts.length == 2 ? parts[1] : ""), webhookDTO);
     }
 
     @Override

@@ -10,38 +10,54 @@ import java.util.stream.Stream;
 
 @Getter
 public enum WebhookEnum {
-    COMMAND_100(100L, Category.WORK, "$t", "$ㅅ", List.of("$퇴근"), "퇴근까지 남은 시간 (18시 기준)"),
-    COMMAND_101(101L, Category.WORK, "$ut", "$ㅕㅅ", List.of("$출근"), "출근 후 지난 시간 (8시 30분 기준)"),
+    COMMAND_100(100L, Category.WORK, "$t", "$ㅅ", List.of(), "$퇴근", "18시까지 남은 시간"),
+    COMMAND_101(101L, Category.WORK, "$ut", "$ㅕㅅ", List.of(), "$출근", "오전 8시 30분부터 지난 시간"),
 
-    COMMAND_200(200L, Category.NEWS, "$news", "$n", List.of("$ㅜ", "$뉴스"),
-            "키워드나 문장으로 최근 뉴스 검색", "$n 미국이 중국에 AI 칩을 못 팔게 하는 조치", "$n 삼성전자,HBM4 0 5"),
-    COMMAND_201(201L, Category.STOCKS, "$kospi", "$k", List.of("$ㅏ", "$코스피"),
-            "코스피 시황과 최근 5·30거래일 추세", "$k 5", "$k 30"),
-    COMMAND_202(202L, Category.RATES_AND_METALS, "$exchange", "$f", List.of("$ㄹ", "$환율"),
-            "원화 환율 조회와 금액 환산 (달러·100엔·유로·위안)", "$환율 100달러", "$환율 10만원 달러", "$환율 1만엔"),
-    COMMAND_203(203L, Category.STOCKS, "$stock", "$s", List.of("$ㄴ", "$주식"),
-            "국내·미국 주식 시세, 5거래일 등락률과 관련 뉴스", "$주식 삼성전자", "$s NVDA"),
-    COMMAND_204(204L, Category.NEWS, "$issue", "$i", List.of("$ㅑ", "$이슈"), "최근 24시간 기사 제목에 자주 등장한 키워드"),
-    COMMAND_205(205L, Category.NEWS, "$rising", "$r", List.of("$ㄱ", "$급상승"),
-            "직전 3시간 대비 최근 3시간에 기사 제목 등장 건수가 늘어난 키워드"),
-    COMMAND_206(206L, Category.RATES_AND_METALS, "$gold", "$g", List.of("$ㅎ", "$금"),
-            "국내 금 1g·한 돈과 국제 금·은 선물 시세"),
-    COMMAND_207(207L, Category.STOCKS, "$movers", "$u", List.of("$ㅕ", "$급등"),
-            "코스피·나스닥 상승률과 하락률 상위 각 5종목", "$급등 나스닥"),
+    COMMAND_200(200L, Category.NEWS, "$news", "$n", List.of("$ㅜ"), "$뉴스", "최근 기사 검색",
+            example("반도체", "키워드 검색"),
+            example("미국의 AI 칩 수출 규제", "문장 검색"),
+            example("삼성전자,HBM4 0 5", "두 키워드를 모두 포함한 첫 5건")),
+    COMMAND_201(201L, Category.STOCKS, "$kospi", "$k", List.of("$ㅏ"), "$코스피", "시황과 투자자별 수급",
+            example("", "종합 시황"), example("5", "최근 5거래일 추세"), example("30", "최근 30거래일 추세")),
+    COMMAND_202(202L, Category.RATES_AND_METALS, "$exchange", "$f", List.of("$ㄹ"), "$환율", "환율 조회와 금액 환산",
+            example("", "달러·100엔·유로·위안 환율"),
+            example("100달러", "달러를 원화로"), example("10만원 달러", "원화를 달러로"), example("1만엔", "엔화를 원화로")),
+    COMMAND_203(203L, Category.STOCKS, "$stock", "$s", List.of("$ㄴ"), "$주식", "시세·5거래일 등락률·뉴스",
+            example("삼성전자", "국내 종목명"), example("005930", "국내 종목 코드"), example("NVDA", "미국 종목 코드")),
+    COMMAND_204(204L, Category.NEWS, "$issue", "$i", List.of("$ㅑ"), "$이슈", "최근 24시간 주요 키워드",
+            example("", "기사 제목에 자주 등장한 키워드 순위")),
+    COMMAND_205(205L, Category.NEWS, "$rising", "$r", List.of("$ㄱ"), "$급상승", "최근 3시간 언급 증가 순위",
+            example("", "직전 3시간과 최근 3시간의 기사 제목을 비교")),
+    COMMAND_206(206L, Category.RATES_AND_METALS, "$gold", "$g", List.of("$ㅎ"), "$금", "국내 금값과 국제 금·은 시세",
+            example("", "국내 금 1g·한 돈과 국제 금·은 선물 시세")),
+    COMMAND_207(207L, Category.STOCKS, "$movers", "$u", List.of("$ㅕ"), "$급등", "상승·하락률 상위 각 5종목",
+            example("", "코스피와 나스닥"), example("코스피", "코스피만 조회"), example("나스닥", "나스닥만 조회")),
 
-    COMMAND_300(300L, Category.MUSIC, "$music", "$m", List.of("$ㅡ", "$음악"), "전체 목록에서 무작위로 한 곡 추천"),
-    COMMAND_301(301L, Category.MUSIC, "$musicSearch", "$ms", List.of("$ㅡㄴ", "$음악검색"),
-            "곡명·가수 검색 (페이지는 0부터, 기본 5곡, 최대 10곡)", "$음악검색 아이유 밤편지", "$음악검색 '노래 제목' 0 10"),
-    COMMAND_302(302L, Category.MUSIC, "$musicPlay", "$mp", List.of("$ㅡㅔ", "$음악재생"),
-            "검색 결과의 곡 번호로 재생", "$음악재생 561"),
+    COMMAND_300(300L, Category.MUSIC, "$music", "$m", List.of("$ㅡ"), "$음악", "무작위로 한 곡 추천"),
+    COMMAND_301(301L, Category.MUSIC, "$musicSearch", "$ms", List.of("$ㅡㄴ"), "$음악검색", "가수·곡명 검색",
+            example("아이유 밤편지", "기본 5곡"), example("'아이유 밤편지' 0 10", "첫 페이지(0), 최대 10곡")),
+    COMMAND_302(302L, Category.MUSIC, "$musicPlay", "$mp", List.of("$ㅡㅔ"), "$음악재생", "곡 번호로 재생 링크 찾기",
+            example("561", "음악 검색 결과의 번호를 입력")),
 
-    COMMAND_500(500L, Category.GAMES, "$rockScissorsPaper", "$rsp", List.of("$ㄱ네", "$ㄱㄴㅔ", "$가위바위보"),
-            "번호별로 가위·바위·보 무작위 배정 (1~100명)", "$rsp 4"),
-    COMMAND_501(501L, Category.GAMES, "$dice", "$d", List.of("$ㅇ", "$주사위"),
-            "6면 주사위 1~10개 굴리기", "$주사위 3"),
-    COMMAND_800(800L, Category.GAMES, "$lottoSearch", "$lotto", List.of("$ㅣㅐㅅ새", "$ㅣㅐㅅㅅㅐ", "$로또"), "최신 로또 6/45 회차의 구매 내역과 게임별 당첨 결과 확인"),
+    COMMAND_500(500L, Category.GAMES, "$rockScissorsPaper", "$rsp", List.of("$ㄱ네", "$ㄱㄴㅔ"), "$가위바위보",
+            "참가자별 무작위 배정", example("4", "1~100명에게 무작위로 배정")),
+    COMMAND_501(501L, Category.GAMES, "$dice", "$d", List.of("$ㅇ"), "$주사위", "주사위 1~10개 굴리기",
+            example("", "6면 주사위 1개"), example("3", "주사위 3개와 합계")),
+    COMMAND_800(800L, Category.GAMES, "$lottoSearch", "$lotto", List.of("$ㅣㅐㅅ새", "$ㅣㅐㅅㅅㅐ"), "$로또",
+            "최신 회차 당첨 확인", example("", "로또 6/45 구매 내역과 게임별 당첨 결과 조회")),
 
-    COMMAND(9999L, Category.HELP, "$command", "$c", List.of("$ㅊ", "$도움말"), "전체 명령어와 사용 예시 보기");
+    COMMAND(9999L, Category.HELP, "$command", "$c", List.of("$ㅊ"), "$도움말", "명령어 안내",
+            example("", "전체 목록"), example("음악검색", "명령어별 사용 예시와 별칭"));
+
+    public record Example(String arguments, String description) {
+        public String invocation(String name) {
+            return arguments.isEmpty() ? name : name + " " + arguments;
+        }
+    }
+
+    private static Example example(String arguments, String description) {
+        return new Example(arguments, description);
+    }
 
     @Getter
     public enum Category {
@@ -65,25 +81,30 @@ public enum WebhookEnum {
     private final String key;
     private final String shortKey;
     private final List<String> aliases;
+    private final String koreanName;
     private final String value;
-    private final List<String> examples;
+    private final List<Example> examples;
     private final List<String> normalizedNames;
 
-    WebhookEnum(Long id, Category category, String key, String shortKey, List<String> aliases,
-                String value, String... examples) {
+    WebhookEnum(Long id, Category category, String key, String shortKey, List<String> keyboardAliases,
+                String koreanName, String value, Example... examples) {
         this.id = id;
         this.category = category;
         this.key = key;
         this.shortKey = shortKey;
-        this.aliases = aliases;
+        this.koreanName = koreanName;
+        this.aliases = Stream.concat(keyboardAliases.stream(), Stream.of(koreanName)).toList();
         this.value = value;
         this.examples = List.of(examples);
-        this.normalizedNames = Stream.concat(Stream.of(key, shortKey), this.aliases.stream())
-                .map(WebhookEnum::normalize).toList();
+        this.normalizedNames = names().map(WebhookEnum::normalize).toList();
+    }
+
+    public Stream<String> names() {
+        return Stream.concat(Stream.of(key, shortKey), aliases.stream());
     }
 
     public String commandNames() {
-        return String.join(", ", key, shortKey) + (aliases.isEmpty() ? "" : ", " + String.join(", ", aliases));
+        return String.join(", ", names().toList());
     }
 
     public static Optional<WebhookEnum> find(String command) {
