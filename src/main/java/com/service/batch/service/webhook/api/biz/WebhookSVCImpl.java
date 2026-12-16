@@ -50,7 +50,6 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         mattermostUtil.sendWebhookChannel("잘못된 입력입니다. 설명을 보시려면 [$c]를 입력해주세요", webhookDTO);
     }
 
-    @Transactional
     @Override
     public void cmdCall(WebhookDTO webhookDTO) {
         String text = Objects.toString(webhookDTO.getText(), "").replaceAll("\\p{Zs}", " ").strip();
@@ -63,7 +62,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
 
         String input = parts.length == 2 ? parts[1] : "";
         String arguments = switch (command.get()) {
-            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_500, COMMAND_501 ->
+            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_302, COMMAND_500, COMMAND_501 ->
                     Normalizer.normalize(input, Normalizer.Form.NFKC).replaceAll("\\s+", " ");
             default -> input;
         };
@@ -87,7 +86,8 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_301 -> musicSVC::musicSearch;
             case COMMAND_302 -> musicSVC::musicPlay;
             case COMMAND_500 -> request -> rockScissorsPaper(request, arguments);
-            case COMMAND_800 -> lottoService::checkBob;
+            case COMMAND_800 -> arguments.isBlank() ? lottoService::checkBob
+                    : request -> mattermostUtil.sendWebhookChannel("사용법 `$로또` (추가 입력 없이 사용)", request);
         };
         handler.accept(webhookDTO);
     }

@@ -173,6 +173,14 @@ class WebhookCommandsTest {
     }
 
     @Test
+    void rejectsLottoArgumentsBeforeStartingTheBrowser() {
+        var request = request("$로또 1234");
+        webhook.cmdCall(request);
+        verify(mattermost).sendWebhookChannel(org.mockito.ArgumentMatchers.contains("사용법"), eq(request));
+        verifyNoInteractions(lotto);
+    }
+
+    @Test
     void retainsMusicAndLotteryHandlers() {
         WebhookDTO random = request("$m");
         WebhookDTO query = request("$ms '노래' 0 10");

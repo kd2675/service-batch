@@ -21,9 +21,9 @@ public enum WebhookEnum {
             "원화 환율 조회와 금액 환산 (달러·100엔·유로·위안)", "$환율 100달러", "$환율 10만원 달러", "$환율 1만엔"),
     COMMAND_203(203L, Category.STOCKS, "$stock", "$s", List.of("$ㄴ", "$주식"),
             "국내·미국 주식 시세, 5거래일 등락률과 관련 뉴스", "$주식 삼성전자", "$s NVDA"),
-    COMMAND_204(204L, Category.NEWS, "$issue", "$i", List.of("$ㅑ", "$이슈"), "최근 24시간 주요 뉴스 이슈"),
+    COMMAND_204(204L, Category.NEWS, "$issue", "$i", List.of("$ㅑ", "$이슈"), "최근 24시간 기사 제목에 자주 등장한 키워드"),
     COMMAND_205(205L, Category.NEWS, "$rising", "$r", List.of("$ㄱ", "$급상승"),
-            "직전 3시간보다 최근 3시간 동안 언급이 늘어난 뉴스 키워드"),
+            "직전 3시간 대비 최근 3시간에 기사 제목 등장 건수가 늘어난 키워드"),
     COMMAND_206(206L, Category.RATES_AND_METALS, "$gold", "$g", List.of("$ㅎ", "$금"),
             "국내 금 1g·한 돈과 국제 금·은 선물 시세"),
     COMMAND_207(207L, Category.STOCKS, "$movers", "$u", List.of("$ㅕ", "$급등"),
@@ -31,7 +31,7 @@ public enum WebhookEnum {
 
     COMMAND_300(300L, Category.MUSIC, "$music", "$m", List.of("$ㅡ", "$음악"), "전체 목록에서 무작위로 한 곡 추천"),
     COMMAND_301(301L, Category.MUSIC, "$musicSearch", "$ms", List.of("$ㅡㄴ", "$음악검색"),
-            "노래 검색 (페이지는 0부터, 페이지당 최대 10곡)", "$음악검색 '노래 제목' 0 10"),
+            "곡명·가수 검색 (페이지는 0부터, 기본 5곡, 최대 10곡)", "$음악검색 아이유 밤편지", "$음악검색 '노래 제목' 0 10"),
     COMMAND_302(302L, Category.MUSIC, "$musicPlay", "$mp", List.of("$ㅡㅔ", "$음악재생"),
             "검색 결과의 곡 번호로 재생", "$음악재생 561"),
 
@@ -39,7 +39,7 @@ public enum WebhookEnum {
             "번호별로 가위·바위·보 무작위 배정 (1~100명)", "$rsp 4"),
     COMMAND_501(501L, Category.GAMES, "$dice", "$d", List.of("$ㅇ", "$주사위"),
             "6면 주사위 1~10개 굴리기", "$주사위 3"),
-    COMMAND_800(800L, Category.GAMES, "$lottoSearch", "$lotto", List.of("$ㅣㅐㅅ새", "$ㅣㅐㅅㅅㅐ", "$로또"), "로또 당첨 확인"),
+    COMMAND_800(800L, Category.GAMES, "$lottoSearch", "$lotto", List.of("$ㅣㅐㅅ새", "$ㅣㅐㅅㅅㅐ", "$로또"), "최신 로또 6/45 회차의 구매 내역과 게임별 당첨 결과 확인"),
 
     COMMAND(9999L, Category.HELP, "$command", "$c", List.of("$ㅊ", "$도움말"), "전체 명령어와 사용 예시 보기");
 

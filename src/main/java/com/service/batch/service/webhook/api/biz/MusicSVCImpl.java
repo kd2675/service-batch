@@ -1,33 +1,25 @@
 package com.service.batch.service.webhook.api.biz;
 
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.service.batch.database.crawling.entity.MusicEntity;
 import com.service.batch.database.crawling.repository.MusicREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.BugsApiUtil;
 import com.service.batch.utils.ChromeDriverConnUtil;
 import com.service.batch.utils.MattermostUtil;
-import com.service.batch.utils.MattermostUnconfirmedException;
 import com.service.batch.utils.YoutubeApiUtil;
-import com.service.batch.utils.vo.BugsApiListVO;
-import com.service.batch.utils.vo.BugsApiVO;
-import io.micrometer.common.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.nodes.Document;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.stream.Collectors;
-import java.util.regex.Pattern;
+import java.util.Objects;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -47,124 +39,78 @@ public class MusicSVCImpl implements MusicSVC {
         mattermostUtil.sendWebhookChannel("잘못된 입력입니다. 설명을 보시려면 [$c]를 입력해주세요", webhookDTO);
     }
 
-    private static final Pattern SEARCH = Pattern.compile(
-            "\\S+\\s+(?:(['\"])(.+?)\\1|([^'\"\\s]\\S*))(?:\\s+([0-9]{1,10})\\s+([0-9]{1,10}))?");
-
-    @Transactional
     @Override
-    public void musicSearch(WebhookDTO webhookDTO) {
-        var match = SEARCH.matcher(webhookDTO.getText().strip());
-        if (!match.matches() || (match.group(2) != null && match.group(2).isBlank())) {
-            mattermostUtil.sendWebhookChannel("사용법 `$음악검색 '노래 제목' 0 5`", webhookDTO);
-            return;
-        }
-        String searchText = match.group(2) == null ? match.group(3) : match.group(2).strip();
-        long page = match.group(4) == null ? 0 : Long.parseLong(match.group(4));
-        long size = match.group(5) == null ? 5 : Long.parseLong(match.group(5));
-        if (page >= Integer.MAX_VALUE || size == 0) {
-            mattermostUtil.sendWebhookChannel("사용법 `$음악검색 '노래 제목' 0 5` (페이지 0부터, 최대 10건)", webhookDTO);
-            return;
-        }
+    public void musicSearch(WebhookDTO request) {
+        MusicQuery query;
         try {
-            ResponseEntity<String> conn = bugsApiUtil.conn("track", searchText, (int) page + 1, (int) Math.min(size, 10));
-            BugsApiVO bugsApiVO = parseResponse(conn.getBody());
+            query = MusicQuery.parse(request.getText());
+        } catch (IllegalArgumentException e) {
+            mattermostUtil.sendWebhookChannel(MusicQuery.USAGE, request);
+            return;
+        }
+        String reply;
+        try {
+            var response = bugsApiUtil.conn("track", query.text(), query.page() + 1, query.size());
+            var tracks = MusicTracks.parse(response, query.size());
+            reply = tracks.isEmpty() ? "검색된 음악이 없습니다." : MusicTracks.render(storeTracks(tracks), query);
+        } catch (RuntimeException | IOException e) {
+            log.warn("Music search unavailable: {}", e.getClass().getSimpleName());
+            reply = "음악 검색을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+        }
+        mattermostUtil.sendWebhookChannel(reply, request);
+    }
 
-            List<MusicEntity> musicList = bugsApiVO.getList().stream()
-                    .map(this::processTrack)
-                    .collect(Collectors.toList());
-
-            if (!musicList.isEmpty()) {
-                mattermostUtil.sendWebhookChannel(this.mattermostConvertMsg(musicList), webhookDTO);
-            } else {
-                mattermostUtil.sendWebhookChannel("검색된 음악이 없습니다.", webhookDTO);
+    // Serialize local lookups and inserts only. HTTP calls and message delivery stay outside.
+    private synchronized List<MusicEntity> storeTracks(List<MusicEntity> tracks) {
+        var byNumber = new HashMap<Long, MusicEntity>();
+        var numbers = tracks.stream().map(MusicEntity::getNo).toList();
+        for (var cached : musicREP.findBySlctAndNoInOrderByIdAsc("b", numbers)) {
+            byNumber.putIfAbsent(cached.getNo(), cached);
+        }
+        var changed = new ArrayList<MusicEntity>();
+        for (var track : tracks) {
+            var cached = byNumber.get(track.getNo());
+            if (cached == null) {
+                changed.add(track);
+            } else if (refresh(cached, track)) {
+                changed.add(cached);
             }
-        } catch (MattermostUnconfirmedException e) {
-            throw e;
-        } catch (Exception e) {
-            this.notRun(webhookDTO);
-            log.error("Error in musicSearch", e);
         }
-    }
-
-    private BugsApiVO parseResponse(String body) throws JsonProcessingException {
-        ObjectMapper objectMapper = new ObjectMapper();
-        objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        return objectMapper.readValue(body, BugsApiVO.class);
-    }
-
-    private MusicEntity processTrack(BugsApiListVO track) {
-        return musicREP.findBySlctAndNo("b", track.getTrackId())
-                .map(entity -> updateExistingTrack(entity, track))
-                .orElseGet(() -> createNewTrack(track));
-    }
-
-    private MusicEntity updateExistingTrack(MusicEntity entity, BugsApiListVO track) {
-        if (StringUtils.isEmpty(entity.getYoutubeLink())) {
-            entity.updYoutubeLink(getYoutubeLink(track.getTrackTitle(), track.getArtists().get(0).getArtistNm()));
+        if (!changed.isEmpty()) {
+            for (var saved : musicREP.saveAll(changed)) byNumber.put(saved.getNo(), saved);
         }
-        if (StringUtils.isEmpty(entity.getAlbumImg())) {
-            entity.updAlbumImg(getAlbumImageUrl(String.valueOf(track.getAlbum().getImage().get("path"))));
+        return numbers.stream().map(byNumber::get).toList();
+    }
+
+    private boolean refresh(MusicEntity cached, MusicEntity track) {
+        String artist = track.getSinger().isBlank() ? cached.getSinger() : track.getSinger();
+        String album = track.getAlbum().isBlank() ? cached.getAlbum() : track.getAlbum();
+        String image = track.getAlbumImg() == null ? cached.getAlbumImg() : track.getAlbumImg();
+        // Older Bugs rows stored the provider update timestamp as the release date.
+        if (Objects.equals(cached.getTitle(), track.getTitle()) && Objects.equals(cached.getSinger(), artist)
+                && Objects.equals(cached.getAlbum(), album) && Objects.equals(cached.getAlbumImg(), image)
+                && Objects.equals(cached.getPubDate(), track.getPubDate())) return false;
+        cached.updMusic(album, track.getTitle(), artist, cached.getLyrics(), track.getPubDate());
+        cached.updAlbumImg(image);
+        return true;
+    }
+
+    private String playback(MusicEntity track) {
+        if (MusicTracks.playable(track.getYoutubeLink())) return track.getYoutubeLink();
+        String link;
+        try {
+            link = MusicTracks.videoLink(youtubeApiUtil.conn(MusicTracks.query(track)));
+        } catch (RuntimeException | IOException e) {
+            log.warn("Video search unavailable: {}", e.getClass().getSimpleName());
+            link = null;
         }
-        return musicREP.save(entity);
-    }
-
-    private MusicEntity createNewTrack(BugsApiListVO track) {
-        return musicREP.save(MusicEntity.builder()
-                .slct("b")
-                .no(track.getTrackId())
-                .title(track.getTrackTitle())
-                .singer(track.getArtists().get(0).getArtistNm())
-                .album(track.getAlbum().getTitle())
-                .albumImg(getAlbumImageUrl(String.valueOf(track.getAlbum().getImage().get("path"))))
-                .pubDate(track.getUpdDt().toInstant().atZone(ZoneId.systemDefault()).toLocalDate())
-                .youtubeLink(getYoutubeLink(track.getTrackTitle(), track.getArtists().get(0).getArtistNm()))
-                .build());
-    }
-
-    private String getYoutubeLink(String title, String artist) {
-        ResponseEntity<String> youtubeConn = youtubeApiUtil.conn(title + " " + artist);
-        String youtubeBody = youtubeConn.getBody();
-        String subStr = youtubeBody.substring(youtubeBody.indexOf("\"videoId\":\"") + "\"videoId\":\"".length());
-        String id = subStr.substring(0, subStr.indexOf("\""));
-        return "https://www.youtube.com/watch?v=" + id;
-    }
-
-    private String getAlbumImageUrl(String imagePath) {
-        return "![](https://image.bugsm.co.kr/album/images/200" + imagePath + "?version=20240419015238.0 =50x50)";
-    }
-
-    private String mattermostConvertMsg(List<MusicEntity> musicEntity) {
-        StringBuilder sb = new StringBuilder();
-        String header = "| id | albumImg | title | singer | pubDate | youtube |\n";
-        String line = "| :-:|:-:|:-:|:--:|:-:|:--: |\n";
-        sb.append(header)
-                .append(line);
-
-        musicEntity.forEach(v -> {
-            String albumImg = v.getAlbumImg();
-            Long no = v.getId();
-            String title = v.getTitle();
-            String singer = v.getSinger();
-            LocalDate pubDate = v.getPubDate();
-            String youtubeLink = v.getYoutubeLink() != null ? "[Link]" + "(" + v.getYoutubeLink() + ")" : "-";
-
-            sb.append("|");
-            sb.append(no);
-            sb.append("|");
-            sb.append(albumImg);
-            sb.append("|");
-            sb.append(title);
-            sb.append("|");
-            sb.append(singer);
-            sb.append("|");
-            sb.append(pubDate);
-            sb.append("|");
-            sb.append(youtubeLink);
-            sb.append("|");
-            sb.append("\n");
-        });
-
-        return sb.toString();
+        if (link == null) return "재생 링크를 확인하지 못했습니다. [YouTube에서 검색](" + MusicTracks.searchLink(track) + ")";
+        try {
+            musicREP.updateYoutubeLink(track.getId(), link);
+        } catch (RuntimeException failure) {
+            log.warn("Could not cache video link for track {}", track.getId());
+        }
+        return link;
     }
 
     @Override
@@ -181,32 +127,26 @@ public class MusicSVCImpl implements MusicSVC {
             return;
         }
 
-        musicREP.findTop1ByIdOrderByIdDesc(id).ifPresentOrElse(
-                (musicEntity) -> {
-                    String youtubeLink = musicEntity.getYoutubeLink();
-
-                    mattermostUtil.sendWebhookChannel(youtubeLink == null || youtubeLink.isBlank()
-                            ? "재생 링크가 없습니다." : youtubeLink, webhookDTO);
-                },
-                () -> mattermostUtil.sendWebhookChannel("해당 음악이 없습니다.", webhookDTO)
-        );
+        String reply;
+        try {
+            reply = musicREP.findTop1ByIdOrderByIdDesc(id).map(this::playback).orElse("해당 음악이 없습니다.");
+        } catch (RuntimeException failure) {
+            log.warn("Music playback unavailable: {}", failure.getClass().getSimpleName());
+            reply = "음악을 조회하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+        }
+        mattermostUtil.sendWebhookChannel(reply, webhookDTO);
     }
 
     @Transactional(readOnly = true)
     @Override
     public void music(WebhookDTO webhookDTO) {
-        musicREP.findMusicRand().ifPresentOrElse(
-                (musicEntity) -> {
-                    String title = musicEntity.getTitle();
-                    String singer = musicEntity.getSinger();
-                    String pubDate = musicEntity.getPubDate().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
-                    String youtubeLink = musicEntity.getYoutubeLink() != null ? "[Link]" + "(" + musicEntity.getYoutubeLink() + ")" : "-";
-
-                    String str = title + " " + singer + " " + pubDate + " " + youtubeLink;
-                    mattermostUtil.sendWebhookChannel(str, webhookDTO);
-                },
-                () -> mattermostUtil.sendWebhookChannel("해당 음악이 없습니다.", webhookDTO)
-        );
+        String reply = musicREP.findMusicRand().map(track -> {
+            String link = MusicTracks.playable(track.getYoutubeLink())
+                    ? "[재생](" + track.getYoutubeLink() + ")" : "[검색](" + MusicTracks.searchLink(track) + ")";
+            return MusicTracks.cell(track.getTitle()) + " " + MusicTracks.cell(track.getSinger())
+                    + (track.getPubDate() == null ? "" : " " + track.getPubDate()) + " " + link;
+        }).orElse("해당 음악이 없습니다.");
+        mattermostUtil.sendWebhookChannel(reply, webhookDTO);
     }
 
     @jakarta.transaction.Transactional

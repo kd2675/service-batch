@@ -3,7 +3,12 @@ package com.service.batch;
 import com.service.batch.cron.writer.NewsWriter;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.database.crawling.entity.NewsEntity;
+import com.service.batch.database.crawling.repository.MusicREP;
 import com.service.batch.database.crawling.repository.NewsREP;
+import com.service.batch.service.webhook.api.biz.MusicSVCImpl;
+import com.service.batch.service.webhook.api.dto.WebhookDTO;
+import com.service.batch.utils.MattermostUtil;
+import org.springframework.http.ResponseEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.StepExecution;
@@ -37,6 +42,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 @ActiveProfiles("test")
@@ -72,6 +78,34 @@ class ServiceBatchApplicationTest {
                 properties.add(prefix + ".configure.maximum-pool-size", () -> 2);
             }
         }
+    }
+
+    @Test
+    void musicSearchAndPlaybackUseTheSamePersistedId() {
+        var repo = context.getBean(MusicREP.class);
+        var messages = mock(MattermostUtil.class);
+        var service = new MusicSVCImpl(null, messages,
+                (type, query, page, size) -> ResponseEntity.ok("""
+                        {"list":[{"track_id":456,"track_title":"곡명","artists":[{"artist_nm":"가수"}]}]}
+                        """),
+                query -> ResponseEntity.ok("""
+                        {"videoRenderer":{"videoId":"abcdefghijk"}}
+                        """), repo);
+        var search = new WebhookDTO();
+        search.setText("$음악검색 가수 곡명");
+        service.musicSearch(search);
+        var saved = repo.findBySlctAndNoInOrderByIdAsc("b", List.of(456L));
+        assertThat(saved).hasSize(1);
+        var play = new WebhookDTO();
+        play.setText("$음악재생 " + saved.getFirst().getId());
+        service.musicPlay(play);
+        String link = "https://www.youtube.com/watch?v=abcdefghijk";
+        verify(messages).sendWebhookChannel(link, play);
+        service.musicSearch(search);
+        var rows = repo.findBySlctAndNoInOrderByIdAsc("b", List.of(456L));
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().getId()).isEqualTo(saved.getFirst().getId());
+        assertThat(rows.getFirst().getYoutubeLink()).isEqualTo(link);
     }
 
     @Test
