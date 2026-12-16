@@ -149,15 +149,27 @@ class WebhookCommandsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"$c", "$ㅊ", "$도움말"})
-    void helpShowsTheGameAndOmitsRemovedCommands(String command) {
+    void helpGroupsCommandsByTopicAndSeparatesExamples(String command) {
         WebhookDTO request = request(command);
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
 
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
-        assertThat(message.getValue()).contains("$rockScissorsPaper, $rsp", "$rsp 4", "$news, $n", "$kospi, $k, $ㅏ, $코스피", "$ㅡㄴ", "$ㄱ네", "$로또")
+        String help = message.getValue();
+        assertThat(help).containsSubsequence(
+                        "**출퇴근**", "$t,", "$ut,",
+                        "**뉴스**", "$news,", "$issue,", "$rising,",
+                        "**주식**", "$kospi,", "$stock,", "$movers,",
+                        "**환율·귀금속**", "$exchange,", "$gold,",
+                        "**음악**", "$music,", "$musicSearch,", "$musicPlay,",
+                        "**게임·로또**", "$rockScissorsPaper,", "$dice,", "$lottoSearch,",
+                        "**도움말**", "$command,")
+                .contains("$kospi, $k, $ㅏ, $코스피", "$ㅡㄴ", "$ㄱ네", "$로또", "\n  예시 `$rsp 4`")
                 .doesNotContain("$hotdeal", "$hs", "$hi", "$hd", "$hl", "$playlist", "$watch");
+        for (WebhookEnum entry : WebhookEnum.values()) {
+            assertThat(help).containsOnlyOnce("- `" + entry.commandNames() + "`");
+        }
     }
 
     @Test
