@@ -159,9 +159,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         for (WebhookEnum webhook : WebhookEnum.values()) {
             str.append(webhook.getId())
                     .append(". ")
-                    .append(webhook.getKey())
-                    .append(", ")
-                    .append(webhook.getShortKey())
+                    .append(webhook.commandNames())
                     .append(" : ")
                     .append(webhook.getValue())
                     .append("\n");

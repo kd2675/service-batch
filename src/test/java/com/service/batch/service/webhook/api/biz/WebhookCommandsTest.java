@@ -4,6 +4,7 @@ import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
+import com.service.batch.service.webhook.api.vo.WebhookEnum;
 import com.service.batch.utils.MattermostUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,7 +28,20 @@ class WebhookCommandsTest {
     private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, kospi);
 
     @ParameterizedTest
-    @CsvSource({"$kospi,''", "$k,5", "$코스피,30"})
+    @CsvSource({
+            "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피",
+            "$m,$ㅡ,$음악", "$ms,$ㅡㄴ,$음악검색", "$mp,$ㅡㅔ,$음악재생",
+            "$rsp,$ㄱ네,$가위바위보", "$lotto,$ㅣㅐㅅ새,$로또", "$c,$ㅊ,$도움말"
+    })
+    void koreanKeysAndNamesResolveToTheSameCommand(String english, String keys, String name) {
+        WebhookEnum command = WebhookEnum.find(english).orElseThrow();
+        assertThat(WebhookEnum.find(keys)).contains(command);
+        assertThat(WebhookEnum.find(name)).contains(command);
+        assertThat(command.commandNames()).contains(keys, name);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"$kospi,''", "$k,5", "$코스피,30", "$ㅏ,5"})
     void routesKospiCommands(String command, String period) {
         WebhookDTO request = request(command + " " + period);
         org.mockito.Mockito.when(kospi.render(period)).thenReturn("시황");
@@ -38,7 +52,7 @@ class WebhookCommandsTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"$rsp 1, 1", "$rsp 4, 4", "$rockScissorsPaper 7, 7", "$rsp 100, 100"})
+    @CsvSource({"$ㄱ네 3, 3", "$ㄱㄴㅔ 2, 2", "$rsp 1, 1", "$rsp 4, 4", "$rockScissorsPaper 7, 7", "$rsp 100, 100"})
     void assignsOneValidMoveToEachNumberInOrder(String text, int participants) {
         WebhookDTO request = request(text);
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
@@ -80,15 +94,16 @@ class WebhookCommandsTest {
         verifyNoInteractions(music, search, lotto);
     }
 
-    @Test
-    void helpShowsTheGameAndOmitsRemovedCommands() {
-        WebhookDTO request = request("$c");
+    @ParameterizedTest
+    @ValueSource(strings = {"$c", "$ㅊ", "$도움말"})
+    void helpShowsTheGameAndOmitsRemovedCommands(String command) {
+        WebhookDTO request = request(command);
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
 
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
-        assertThat(message.getValue()).contains("$rockScissorsPaper, $rsp", "$rsp 4", "$news, $n", "$kospi, $k", "$코스피")
+        assertThat(message.getValue()).contains("$rockScissorsPaper, $rsp", "$rsp 4", "$news, $n", "$kospi, $k, $ㅏ, $코스피", "$ㅡㄴ", "$ㄱ네", "$로또")
                 .doesNotContain("$hotdeal", "$hs", "$hi", "$hd", "$hl", "$playlist", "$watch");
     }
 
