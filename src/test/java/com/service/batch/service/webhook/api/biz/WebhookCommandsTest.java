@@ -84,7 +84,7 @@ class WebhookCommandsTest {
 
     @ParameterizedTest
     @CsvSource({
-            "$f,$ㄹ,$환율", "$s,$ㄴ,$주식", "$i,$ㅑ,$이슈", "$r,$ㄱ,$급상승",
+            "$f,$ㄹ,$환율", "$s,$ㄴ,$주식", "$j,$ㅓ,$주식", "$i,$ㅑ,$이슈", "$r,$ㄱ,$급상승",
             "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등",
             "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피",
             "$m,$ㅡ,$음악", "$ms,$ㅡㄴ,$음악검색", "$mp,$ㅡㅔ,$음악재생",
@@ -95,6 +95,14 @@ class WebhookCommandsTest {
         assertThat(WebhookEnum.find(keys)).contains(command);
         assertThat(WebhookEnum.find(name)).contains(command);
         assertThat(command.commandNames()).contains(keys, name);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"$j,삼성전자", "$ㅓ,SK 하이닉스", "$J,NVDA", "$ㅓ,005930"})
+    void stockShortcutsForwardNamesAndCodes(String command, String query) {
+        org.mockito.Mockito.when(stock.render(query)).thenReturn("종목 시세");
+        assertReply(command + " " + query, "종목 시세");
+        verify(stock).render(query);
     }
 
     @ParameterizedTest

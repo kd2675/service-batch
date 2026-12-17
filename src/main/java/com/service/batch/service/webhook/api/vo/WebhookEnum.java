@@ -22,7 +22,7 @@ public enum WebhookEnum {
     COMMAND_202(202L, Category.RATES_AND_METALS, "$exchange", "$f", List.of("$ㄹ"), "$환율", "환율 조회와 금액 환산",
             example("", "달러·100엔·유로·위안 환율"),
             example("100달러", "달러를 원화로"), example("10만원 달러", "원화를 달러로"), example("1만엔", "엔화를 원화로")),
-    COMMAND_203(203L, Category.STOCKS, "$stock", "$s", List.of("$ㄴ"), "$주식", "시세·5거래일 등락률·뉴스",
+    COMMAND_203(203L, Category.STOCKS, "$stock", "$s", List.of("$ㄴ", "$j", "$ㅓ"), "$주식", "시세·5거래일 등락률·뉴스",
             example("삼성전자", "국내 종목명"), example("005930", "국내 종목 코드"), example("NVDA", "미국 종목 코드")),
     COMMAND_204(204L, Category.NEWS, "$issue", "$i", List.of("$ㅑ"), "$이슈", "최근 24시간 주요 키워드",
             example("", "기사 제목에 자주 등장한 키워드 순위")),
