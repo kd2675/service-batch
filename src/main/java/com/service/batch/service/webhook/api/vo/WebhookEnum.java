@@ -19,6 +19,8 @@ public enum WebhookEnum {
             example("삼성전자,HBM4 0 5", "두 키워드를 모두 포함한 첫 5건")),
     COMMAND_201(201L, Category.STOCKS, "$kospi", "$k", List.of("$ㅏ"), "$코스피", "시황과 투자자별 수급",
             example("", "종합 시황"), example("5", "최근 5거래일 추세"), example("30", "최근 30거래일 추세")),
+    COMMAND_208(208L, Category.STOCKS, "$nasdaq", "$e", List.of("$ㄷ"), "$나스닥", "나스닥 종합지수와 미국 시황",
+            example("", "종합 시황"), example("5", "최근 5거래일 추세"), example("30", "최근 30거래일 추세")),
     COMMAND_202(202L, Category.RATES_AND_METALS, "$exchange", "$f", List.of("$ㄹ"), "$환율", "환율 조회와 금액 환산",
             example("", "달러·100엔·유로·위안 환율"),
             example("100달러", "달러를 원화로"), example("10만원 달러", "원화를 달러로"), example("1만엔", "엔화를 원화로")),

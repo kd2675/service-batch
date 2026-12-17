@@ -1,6 +1,7 @@
 package com.service.batch.service.webhook.api.biz;
 
-import com.service.batch.service.kospi.KospiReport;
+import com.service.batch.service.market.IndexReport;
+import com.service.batch.service.market.MarketIndex;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.market.MarketReport;
 import com.service.batch.service.market.StockReport;
@@ -31,11 +32,11 @@ class WebhookCommandsTest {
     private final MusicSVC music = mock(MusicSVC.class);
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
     private final LottoService lotto = mock(LottoService.class);
-    private final KospiReport kospi = mock(KospiReport.class);
+    private final IndexReport indices = mock(IndexReport.class);
     private final MarketReport market = mock(MarketReport.class);
     private final StockReport stock = mock(StockReport.class);
     private final NewsTrends trends = mock(NewsTrends.class);
-    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, kospi, market, stock, trends);
+    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, indices, market, stock, trends);
 
     @Test
     void everyHelpAliasRoutesUnambiguously() {
@@ -86,7 +87,7 @@ class WebhookCommandsTest {
     @CsvSource({
             "$f,$ㄹ,$환율", "$s,$ㄴ,$주식", "$j,$ㅓ,$주식", "$i,$ㅑ,$이슈", "$r,$ㄱ,$급상승",
             "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등",
-            "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피",
+            "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피", "$e,$ㄷ,$나스닥",
             "$m,$ㅡ,$음악", "$ms,$ㅡㄴ,$음악검색", "$mp,$ㅡㅔ,$음악재생",
             "$rsp,$ㄱ네,$가위바위보", "$lotto,$ㅣㅐㅅ새,$로또", "$c,$ㅊ,$도움말"
     })
@@ -109,11 +110,19 @@ class WebhookCommandsTest {
     @CsvSource({"$kospi,''", "$k,5", "$코스피,30", "$ㅏ,5"})
     void routesKospiCommands(String command, String period) {
         WebhookDTO request = request(command + " " + period);
-        org.mockito.Mockito.when(kospi.render(period)).thenReturn("시황");
+        org.mockito.Mockito.when(indices.render(MarketIndex.KOSPI, period)).thenReturn("시황");
 
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel("시황", request);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"$나스닥,''", "$nasdaq 30,30", "$e 5,5", "$ㄷ ３０,30", "$E, ''"})
+    void routesNasdaqCommands(String command, String period) {
+        org.mockito.Mockito.when(indices.render(MarketIndex.NASDAQ, period)).thenReturn("나스닥 시황");
+        assertReply(command, "나스닥 시황");
+        verifyNoInteractions(market, stock, search);
     }
 
     @ParameterizedTest
@@ -167,7 +176,7 @@ class WebhookCommandsTest {
                         "`$도움말`", "`$도움말 음악검색`",
                         "**출퇴근**", "`$퇴근`", "`$출근`",
                         "**뉴스**", "`$뉴스 반도체`", "`$이슈`", "`$급상승`",
-                        "**주식**", "`$코스피`", "`$주식 삼성전자`", "`$급등`",
+                        "**주식**", "`$코스피`", "`$나스닥`", "`$주식 삼성전자`", "`$급등`",
                         "**환율·귀금속**", "`$환율`", "`$금`",
                         "**음악**", "`$음악`", "`$음악검색 아이유 밤편지`", "`$음악재생 561`",
                         "**게임·로또**", "`$가위바위보 4`", "`$주사위`", "`$로또`")
@@ -214,7 +223,7 @@ class WebhookCommandsTest {
         webhook.cmdCall(request);
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
         verifyNoMoreInteractions(mattermost);
-        verifyNoInteractions(music, search, lotto, kospi, market, stock, trends);
+        verifyNoInteractions(music, search, lotto, indices, market, stock, trends);
         return message.getValue();
     }
 

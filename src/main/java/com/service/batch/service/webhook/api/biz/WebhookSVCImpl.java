@@ -2,7 +2,8 @@ package com.service.batch.service.webhook.api.biz;
 
 
 import com.service.batch.database.crawling.entity.NewsEntity;
-import com.service.batch.service.kospi.KospiReport;
+import com.service.batch.service.market.IndexReport;
+import com.service.batch.service.market.MarketIndex;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
 import com.service.batch.service.market.MarketReport;
@@ -40,7 +41,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
 
     private final RecentNewsSearch recentNewsSearch;
     private final LottoService lottoService;
-    private final KospiReport kospiReport;
+    private final IndexReport indexReport;
     private final MarketReport market;
     private final StockReport stock;
     private final NewsTrends trends;
@@ -62,7 +63,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
 
         String input = parts.length == 2 ? parts[1] : "";
         String arguments = switch (command.get()) {
-            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_302, COMMAND_500, COMMAND_501 ->
+            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_208, COMMAND_302, COMMAND_500, COMMAND_501 ->
                     Normalizer.normalize(input, Normalizer.Form.NFKC).replaceAll("\\s+", " ");
             default -> input;
         };
@@ -72,7 +73,8 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_100 -> this::time;
             case COMMAND_101 -> this::uptime;
             case COMMAND_200 -> this::news;
-            case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(kospiReport.render(arguments), request);
+            case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.KOSPI, arguments), request);
+            case COMMAND_208 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.NASDAQ, arguments), request);
             case COMMAND_202 -> request -> mattermostUtil.sendWebhookChannel(
                     arguments.isEmpty() ? market.exchange() : market.convert(arguments), request);
             case COMMAND_203 -> request -> mattermostUtil.sendWebhookChannel(stock.render(arguments), request);

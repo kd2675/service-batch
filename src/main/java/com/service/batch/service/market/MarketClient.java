@@ -50,8 +50,25 @@ class MarketClient {
         }
     }
 
+    private static String indexUrl(String symbol) {
+        return (symbol.startsWith(".") ? NAVER : DOMESTIC) + "index/" + symbol;
+    }
+
+    JsonNode index(String symbol) {
+        return get(indexUrl(symbol) + "/basic");
+    }
+
+    JsonNode kospiIndicators() {
+        return get(indexUrl(MarketIndex.KOSPI.symbol) + "/integration");
+    }
+
+    JsonNode indexPrices(MarketIndex index, int page) {
+        return get(indexUrl(index.symbol) + "/price?pageSize=30&page={page}", page);
+    }
+
     JsonNode sessions(boolean domestic) {
-        return get((domestic ? DOMESTIC + "index/KOSPI" : NAVER + "index/.IXIC") + "/price?pageSize=10&page=1");
+        var index = domestic ? MarketIndex.KOSPI : MarketIndex.NASDAQ;
+        return get(indexUrl(index.symbol) + "/price?pageSize=10&page=1");
     }
 
     JsonNode metals() {

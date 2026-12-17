@@ -1,14 +1,15 @@
-package com.service.batch.service.kospi;
+package com.service.batch.service.market;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-final class KospiTrend {
+final class IndexTrend {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("MM/dd");
     private static final String BARS = "▁▂▃▄▅▆▇█";
     private final List<Day> days = new ArrayList<>();
@@ -16,28 +17,32 @@ final class KospiTrend {
 
     private record Day(LocalDate date, double price, double previous) {}
 
-    KospiTrend(LocalDate date, double current, JsonNode... pages) {
+    // Adjacent quotes are rounded independently to two decimal places.
+    private static final BigDecimal ROUNDING = new BigDecimal("0.01");
+
+    IndexTrend(MarketIndex index, LocalDate date, double current, JsonNode... pages) {
         this.current = current;
         LocalDate last = null;
+        BigDecimal expectedClose = null;
         for (JsonNode page : pages) {
             if (page == null || !page.isArray()) return;
             for (JsonNode row : page) {
-                LocalDate tradingDay = LocalDate.parse(row.path("localTradedAt").asText());
-                if (last == null ? !date.equals(tradingDay) : !tradingDay.isBefore(last)) return;
-                double close = number(row, "closePrice");
-                double previous = close - number(row, "compareToPreviousClosePrice");
-                // Stop at a missing session or a shifted page instead of counting it as one trading day.
-                if (close <= 0 || previous <= 0 || (last != null && Math.abs(days.getLast().previous - close) > 0.01)) return;
-                days.add(new Day(tradingDay, last == null ? current : close, previous));
-                last = tradingDay;
+                try {
+                    LocalDate day = index.tradingDay(row);
+                    if (last == null ? !date.equals(day) : !day.isBefore(last)) return;
+                    var close = MarketText.price(row);
+                    if (expectedClose != null && expectedClose.subtract(close).abs().compareTo(ROUNDING) > 0) return;
+                    var previous = close.subtract(MarketText.number(row, "compareToPreviousClosePrice"));
+                    if (previous.signum() <= 0) return;
+                    days.add(new Day(day, last == null ? current : close.doubleValue(), previous.doubleValue()));
+                    expectedClose = previous;
+                    last = day;
+                } catch (java.time.DateTimeException | IllegalArgumentException invalid) {
+                    // A broken older row must not invalidate the shorter windows already checked.
+                    return;
+                }
             }
         }
-    }
-
-    static double number(JsonNode node, String field) {
-        double value = Double.parseDouble(node.path(field).asText().replace(",", ""));
-        if (!Double.isFinite(value)) throw new IllegalArgumentException(field);
-        return value;
     }
 
     static String percent(double end, double start) {
