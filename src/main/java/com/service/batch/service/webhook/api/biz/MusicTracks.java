@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.service.batch.database.crawling.entity.MusicEntity;
+import com.service.batch.utils.MattermostTable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.util.UriUtils;
 
@@ -16,10 +17,16 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import static com.service.batch.utils.MattermostTable.Column.center;
+import static com.service.batch.utils.MattermostTable.Column.left;
+import static com.service.batch.utils.MattermostTable.Column.right;
+
 /** Only consume fields needed for search and playback. Optional metadata may be absent. */
 final class MusicTracks {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern IMAGE = Pattern.compile("/[0-9/]+[.](?:jpe?g|png|webp)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern COVER = Pattern.compile(
+            "!\\[\\]\\((https://image[.]bugsm[.]co[.]kr/album/images/200/[0-9/]+[.](?i:jpe?g|png|webp)(?:[?]version=[0-9.]+)?) =50x50\\)");
     private static final Pattern VIDEO = Pattern.compile("[A-Za-z0-9_-]{11}");
     private static final String WATCH = "https://www.youtube.com/watch?v=";
 
@@ -108,31 +115,21 @@ final class MusicTracks {
         return link != null && link.startsWith(WATCH) && VIDEO.matcher(link.substring(WATCH.length())).matches();
     }
 
-    static String cell(String text) {
-        if (text == null || text.isBlank()) return "-";
-        return text.replaceAll("[\\r\\n\\t]+", " ").replace("|", "｜").replace("@", "＠")
-                .replace("[", "［").replace("]", "］").replace("`", "＇").replace("*", "＊").replace("\\", "＼");
-    }
-
-    private static String cover(String image) {
-        return image != null && image.matches("!\\[\\]\\(https://image[.]bugsm[.]co[.]kr/album/images/200/[0-9/]+[.](?i:jpe?g|png|webp)(?:[?]version=[0-9.]+)? =50x50\\)")
-                ? image : "-";
+    private static MattermostTable.Cell cover(String image) {
+        var match = COVER.matcher(image == null ? "" : image);
+        return MattermostTable.image(match.matches() ? match.group(1) : null, 50);
     }
 
     static String render(List<MusicEntity> tracks, MusicQuery query) {
-        StringBuilder out = new StringBuilder("**음악 검색** · 페이지 ").append(query.page())
-                .append(" · ").append(tracks.size()).append("곡\n")
-                .append("| 번호 | 표지 | 곡명 | 가수 | 앨범 발매일 | YouTube |\n|--:|:--:|:--|:--|:--:|:--:|\n");
+        String heading = "**음악 검색** · 페이지 " + query.page() + " · " + tracks.size() + "곡";
+        var table = new MattermostTable(right("번호"), center("표지"), left("곡명"), left("가수"),
+                center("앨범 발매일"), center("YouTube"));
         for (var track : tracks) {
-            boolean ready = playable(track.getYoutubeLink());
-            String link = ready ? "[재생](" + track.getYoutubeLink() + ")" : "[검색](" + searchLink(track) + ")";
-            if (link.length() > 650) link = "`$음악재생 " + track.getId() + "`";
-            out.append("| ").append(track.getId()).append(" | ")
-                    .append(cover(track.getAlbumImg())).append(" | ")
-                    .append(cell(track.getTitle())).append(" | ").append(cell(track.getSinger())).append(" | ")
-                    .append(track.getPubDate() == null ? "-" : track.getPubDate()).append(" | ")
-                    .append(link).append(" |\n");
+            var link = playable(track.getYoutubeLink()) ? MattermostTable.link("재생", track.getYoutubeLink())
+                    : MattermostTable.link("검색", searchLink(track));
+            if (link.toString().length() > 650) link = MattermostTable.code("$음악재생 " + track.getId());
+            table.row(track.getId(), cover(track.getAlbumImg()), track.getTitle(), track.getSinger(), track.getPubDate(), link);
         }
-        return out.append("재생 예시 `$음악재생 ").append(tracks.getFirst().getId()).append("`").toString();
+        return table.render(heading, "재생 예시 `$음악재생 " + tracks.getFirst().getId() + "`");
     }
 }

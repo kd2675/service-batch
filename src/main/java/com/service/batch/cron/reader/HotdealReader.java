@@ -7,6 +7,7 @@ import com.service.batch.database.crawling.entity.HotdealEntity;
 import com.service.batch.database.crawling.repository.HotdealAlimEntityREP;
 import com.service.batch.database.crawling.repository.HotdealEntityREP;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
+import com.service.batch.utils.MattermostFeeds;
 import com.service.batch.utils.MattermostUtil;
 import jakarta.persistence.EntityManagerFactory;
 import lombok.RequiredArgsConstructor;
@@ -30,7 +31,6 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.*;
@@ -534,16 +534,11 @@ public class HotdealReader {
                                     boolean contains3 = StringUtils.equals(site, hotdealAlimEntity.getKeyword());
 
                                     if (contains || contains2 || contains3) {
-                                        List<HotdealDTO> list = Arrays.asList(hotdealDTO);
-
-//                                        hotdealAlimEntity.updSendYn("y");
-
                                         hotdealAlimEntityREP.save(hotdealAlimEntity);
 
-//                                        mattermostUtil.sendBotChannel("@" + v.getUserId() + "핫딜 키워드 알림 : " + hotdealAlimEntity.getKeyword());
-//                                        mattermostUtil.sendBotChannel(convertHotdealMattermostMessage(list));
-//                                        mattermostUtil.send("핫딜 키워드 알림 : " + hotdealAlimEntity.getKeyword(), v.getDirectChannelId());
-                                        mattermostUtil.send(convertHotdealMattermostMessage(list, hotdealAlimEntity.getKeyword()), v.getDirectChannelId());
+                                        String message = MattermostFeeds.hotdealAlerts(
+                                                List.of(hotdealDTO), hotdealAlimEntity.getKeyword());
+                                        mattermostUtil.send(message, v.getDirectChannelId());
                                     }
                                 },
                                 () -> {
@@ -551,73 +546,6 @@ public class HotdealReader {
                                 }
                         );
             }
-        }
-    }
-
-    private String convertHotdealMattermostMessage(List<HotdealDTO> entityList, String keyword) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| 키워드 | img | 제목 | 가격 | 날짜 |\n";
-        String line = "| :--:|:--:|:-----:|:--:|:----: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-
-        Queue<HotdealDTO> q = new LinkedList<>(entityList);
-        while (!q.isEmpty()) {
-            StringBuilder content = new StringBuilder();
-            for (int i = 0; i < 1; i++) {
-                if (q.isEmpty()) {
-                    break;
-                }
-                HotdealDTO remove = q.remove();
-                String date = this.formatOriginalCreatedAt(remove.getCreatedAt(), dtf);
-                String priceStr = StringUtils.defaultIfBlank(remove.getPriceStr(), "0");
-
-                content.append("| ")
-                        .append(keyword)
-                        .append(" | ")
-
-                        .append(remove.getImgUrl100X100())
-                        .append(" | ")
-
-                        .append("[")
-                        .append(remove.getTitle().replaceAll(regexEmojis, "")
-                                .replace("[", "")
-                                .replace("]", "")
-                                .replace("♥", "")
-                                .replace("|", ""))
-                        .append("]")
-                        .append("(")
-                        .append(remove.getLink())
-                        .append(")")
-                        .append(" | ")
-
-                        .append(priceStr)
-                        .append(" | ")
-
-                        .append(date);
-            }
-            content.append(" |\n");
-            result.append(content);
-        }
-
-        return result.toString();
-    }
-
-    private String formatOriginalCreatedAt(String createdAt, DateTimeFormatter dtf) {
-        if (StringUtils.isBlank(createdAt)) {
-            return "";
-        }
-
-        try {
-            return LocalDateTime.parse(createdAt).format(dtf);
-        } catch (Exception e) {
-            return createdAt;
         }
     }
 }

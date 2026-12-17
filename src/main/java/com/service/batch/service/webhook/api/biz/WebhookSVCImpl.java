@@ -11,6 +11,7 @@ import com.service.batch.service.news.search.NewsTrends;
 import com.service.batch.service.news.search.RecentNewsSearch;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
+import com.service.batch.utils.MattermostFeeds;
 import com.service.batch.utils.MattermostUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -137,46 +138,10 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             return;
         }
         if (!newsEntities.isEmpty()) {
-            mattermostUtil.sendWebhookChannel(convertNewsMattermostMessage(newsEntities), webhookDTO);
+            mattermostUtil.sendWebhookChannel(MattermostFeeds.news(newsEntities), webhookDTO);
         } else {
             mattermostUtil.sendWebhookChannel("검색된 기사가 없습니다.", webhookDTO);
         }
-    }
-
-    private String convertNewsMattermostMessage(List<NewsEntity> entityList) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| 시각 | 제목 |\n";
-        String line = "| :-:|:--: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-
-        Queue<NewsEntity> q = new LinkedList<>(entityList);
-        while (!q.isEmpty()) {
-            String content = "";
-            for (int i = 0; i < 1; i++) {
-                if (q.isEmpty()) {
-                    break;
-                }
-                NewsEntity remove = q.remove();
-
-                content += "| " + dtf.format(remove.getPubDate())
-                        + " | " + "[" + remove.getTitle().replaceAll(regexEmojis, "")
-                        .replace("[", "")
-                        .replace("]", "")
-                        .replace("♥", "")
-                        .replace("|", "") + "]" + "(" + remove.getLink() + ")";
-            }
-            content += " |\n";
-            result.append(content);
-        }
-
-        return result.toString();
     }
 
     @Override

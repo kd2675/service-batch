@@ -118,12 +118,4 @@ public class HotdealEntity extends CommonDateEntity {
     public void updSendYn(String sendYn) {
         this.sendYn = sendYn;
     }
-
-    public String getImgUrl(){
-        return "![](" + this.img + ")";
-    }
-
-    public String getImgUrl100X100(){
-        return "![](" + this.img + "?d=100x100" + ")";
-    }
 }

@@ -19,6 +19,7 @@ import org.springframework.web.client.RestTemplate;
 import java.net.URI;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -88,6 +89,37 @@ class MusicSearchTest {
                         "200/20/200.jpg", "가수, 게스트", "2017-03-24", "[재생]", "$음악재생 124")
                 .doesNotContain("null", "중복", "@all", "2023-");
         verifyNoInteractions(youtube);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 5, 10})
+    void keepsTheMattermostTableSeparateFromTheHeadingAndPlaybackHint(int count) {
+        var tracks = LongStream.rangeClosed(1, count)
+                .mapToObj(id -> MusicEntity.builder().id(id).title("곡|명\n라이브").singer("가수\r\nA")
+                        .albumImg("![](https://image.bugsm.co.kr/album/images/200/20/200.jpg =50x50)").build())
+                .toList();
+        String message = MusicTracks.render(tracks, new MusicQuery("곡", 0, count));
+
+        String[] blocks = message.split("\n\n", -1);
+        assertThat(blocks).hasSize(3);
+        assertThat(blocks[0]).isEqualTo("**음악 검색** · 페이지 0 · " + count + "곡");
+        var lines = blocks[1].lines().toList();
+        assertThat(lines).hasSize(count + 2)
+                .startsWith("| 번호 | 표지 | 곡명 | 가수 | 앨범 발매일 | YouTube |", "|---:|:---:|:---|:---|:---:|:---:|");
+        for (String row : lines.subList(2, lines.size())) {
+            assertThat(row).startsWith("| ").endsWith(" |").contains("곡｜명 라이브", "가수 A", "=50x50)", "[검색](");
+            assertThat(row.chars().filter(c -> c == '|').count()).isEqualTo(7);
+        }
+        assertThat(blocks[2]).isEqualTo("재생 예시 `$음악재생 1`");
+    }
+
+    @Test
+    void keepsThePlaybackCommandInTheLastCellWhenTheSearchUrlIsTooLong() {
+        var track = MusicEntity.builder().id(42L).title("노래".repeat(80)).singer("가수")
+                .albumImg("![](https://example.org/other.jpg =50x50)").build();
+        String message = MusicTracks.render(List.of(track), new MusicQuery("노래", 0, 5));
+        assertThat(message).contains("| 42 | - |", "| 가수 | - | `$음악재생 42` |\n\n재생 예시")
+                .doesNotContain("example.org", "search_query=");
     }
 
     @ParameterizedTest

@@ -6,6 +6,7 @@ import com.service.batch.database.crawling.entity.HotdealEntity;
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
+import com.service.batch.utils.MattermostFeeds;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.enums.ChannelEnum;
 import lombok.RequiredArgsConstructor;
@@ -154,92 +155,11 @@ public class MattermostWriter {
     }
 
     public String convertNewsMattermostMessage(Chunk<? extends NewsEntity> entityList) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| 시각 | 제목 |\n";
-        String line = "| :-:|:--: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-
-        Queue<NewsEntity> q = new LinkedList<>(entityList.getItems());
-        while (!q.isEmpty()) {
-            String content = "";
-            for (int i = 0; i < 1; i++) {
-                if (q.isEmpty()) {
-                    break;
-                }
-                NewsEntity remove = q.remove();
-
-                content += "| " + dtf.format(remove.getPubDate())
-                        + " | " + "[" + remove.getTitle().replaceAll(regexEmojis, "")
-                        .replace("[", "")
-                        .replace("]", "")
-                        .replace("♥", "")
-                        .replace("|", "") + "]" + "(" + remove.getLink() + ")";
-            }
-            content += " |\n";
-            result.append(content);
-        }
-
-        return result.toString();
+        return MattermostFeeds.news(entityList.getItems());
     }
 
     private String convertHotdealMattermostMessage(Chunk<? extends HotdealEntity> entityList) {
-        StringBuilder result = new StringBuilder();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-        String regexEmojis = "[\uD83C-\uDBFF\uDC00-\uDFFF]+";
-
-        String header = "| 시각 | img | 제목 | 가격 | 브랜드 |\n";
-        String line = "| :--:|:--:|:----:|:--:|:--: |\n";
-//        String header = "| 시각 | 제목 | 시각 | 제목 |\n";
-//        String line = "| :-:|:--:|:-:|:--: |\n";
-        result.append(header)
-                .append(line);
-
-
-        Queue<HotdealEntity> q = new LinkedList<>(entityList.getItems());
-        while (!q.isEmpty()) {
-            StringBuilder content = new StringBuilder();
-            for (int i = 0; i < 1; i++) {
-                if (q.isEmpty()) {
-                    break;
-                }
-                HotdealEntity remove = q.remove();
-
-                content.append("| ")
-                        .append(dtf.format(remove.getCreateDate()))
-                        .append(" | ")
-
-                        .append(remove.getImgUrl100X100())
-                        .append(" | ")
-
-                        .append("[")
-                        .append(remove.getTitle().replaceAll(regexEmojis, "")
-                                .replace("[", "")
-                                .replace("]", "")
-                                .replace("♥", "")
-                                .replace("|", ""))
-                        .append("]")
-                        .append("(")
-                        .append(remove.getLink())
-                        .append(")")
-                        .append(" | ")
-
-                        .append(remove.getPriceStr())
-                        .append(" | ")
-
-                        .append(remove.getShop());
-            }
-            content.append(" |\n");
-            result.append(content);
-        }
-
-        return result.toString();
+        return MattermostFeeds.hotdeals(entityList.getItems());
     }
 
     public String convertCoinMattermostMessage(Chunk<? extends CoinEntity> entityList) {

@@ -1,5 +1,7 @@
 package com.service.batch.service.webhook.api.biz;
 
+import com.service.batch.cron.writer.MattermostWriter;
+import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.service.kospi.KospiReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
@@ -13,8 +15,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.batch.item.Chunk;
 import org.springframework.web.client.RestClientException;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,6 +68,26 @@ class WebhookNewsCommandsTest {
 
         verify(search).search(query);
         verify(mattermost).sendWebhookChannel("검색된 기사가 없습니다.", request);
+    }
+
+    @Test
+    void webhookAndScheduledNewsKeepOneRowPerArticleAndIdenticalLinks() {
+        WebhookDTO request = request("$뉴스 경제");
+        var date = LocalDateTime.of(2026, 12, 16, 9, 0);
+        var articles = List.of(
+                NewsEntity.builder().title("첫 기사\n속보 | @all").link("https://news.test/a|b").pubDate(date).build(),
+                NewsEntity.builder().title("다음 기사").link("https://news.test/c").pubDate(date).build());
+        when(search.search(RecentNewsQuery.parse(request.getText()))).thenReturn(articles);
+
+        webhook.cmdCall(request);
+
+        var reply = ArgumentCaptor.forClass(String.class);
+        verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
+        var batch = new MattermostWriter(null, null, null).convertNewsMattermostMessage(new Chunk<>(articles));
+        assertThat(reply.getValue()).isEqualTo(batch);
+        assertThat(batch.lines().toList()).hasSize(4).endsWith(
+                "| 2026-12-16 09:00:00 | [첫 기사 속보 ｜ ＠all](https://news.test/a%7Cb) |",
+                "| 2026-12-16 09:00:00 | [다음 기사](https://news.test/c) |");
     }
 
     @Test

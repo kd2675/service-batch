@@ -62,8 +62,4 @@ public class HotdealDTO extends CommonDateEntity {
         this.site = site;
         this.sendYn = sendYn;
     }
-
-    public String getImgUrl100X100(){
-        return "![](" + this.img + "?d=100x100" + ")";
-    }
 }

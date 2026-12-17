@@ -4,6 +4,7 @@ package com.service.batch.service.webhook.api.biz;
 import com.service.batch.database.crawling.entity.MusicEntity;
 import com.service.batch.database.crawling.repository.MusicREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
+import com.service.batch.utils.MattermostTable;
 import com.service.batch.utils.BugsApiUtil;
 import com.service.batch.utils.ChromeDriverConnUtil;
 import com.service.batch.utils.MattermostUtil;
@@ -143,7 +144,7 @@ public class MusicSVCImpl implements MusicSVC {
         String reply = musicREP.findMusicRand().map(track -> {
             String link = MusicTracks.playable(track.getYoutubeLink())
                     ? "[재생](" + track.getYoutubeLink() + ")" : "[검색](" + MusicTracks.searchLink(track) + ")";
-            return MusicTracks.cell(track.getTitle()) + " " + MusicTracks.cell(track.getSinger())
+            return MattermostTable.text(track.getTitle()) + " " + MattermostTable.text(track.getSinger())
                     + (track.getPubDate() == null ? "" : " " + track.getPubDate()) + " " + link;
         }).orElse("해당 음악이 없습니다.");
         mattermostUtil.sendWebhookChannel(reply, webhookDTO);
