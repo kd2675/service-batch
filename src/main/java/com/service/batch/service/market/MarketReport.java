@@ -8,12 +8,14 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static com.service.batch.service.market.MarketRanking.Market.*;
 import static com.service.batch.service.market.MarketText.*;
 
 @Service
@@ -27,7 +29,6 @@ public class MarketReport {
     private final MarketClient client;
     private final MarketCache<JsonNode> currencyCache = new MarketCache<>(4, Duration.ofSeconds(45));
     private final MarketCache<JsonNode> metalsCache = new MarketCache<>(3, Duration.ofSeconds(45));
-    private final ReportCache<String> rankings = new ReportCache<>(4, Duration.ofSeconds(20));
     private final ReportCache<JsonNode> metals = new ReportCache<>(1, Duration.ofSeconds(45));
     private final MarketRanking ranking = new MarketRanking();
 
@@ -156,25 +157,39 @@ public class MarketReport {
     }
 
     public String movers() {
-        return "**전일 대비 등락률 상위 최대 5종목**\n" + lines(List.of(
-                ranking(true, true), ranking(true, false),
-                ranking(false, true), ranking(false, false))) + "\n시장·방향별 후보 50개 기준 · 나스닥은 상위 10개 중 보통주·우선주·ADR만 집계\n" + SOURCE;
+        return "**코스피·코스닥 급등락 · 거래대금 순**\n전일 대비 ±10% 이상 · 거래대금 100억원 이상 · 상승·하락 각 최대 10종목\n\n"
+                + domesticMovers() + "\n\nETF·ETN·스팩 제외 · 시장별 등락률은 `$급등 전체`\n" + SOURCE;
     }
 
     public String movers(String market) {
-        boolean kospi;
-        switch (market.toUpperCase(Locale.ROOT)) {
-            case "코스피", "KOSPI" -> kospi = true;
-            case "나스닥", "NASDAQ" -> kospi = false;
-            default -> { return "사용법 `$급등`, `$급등 코스피`, `$급등 나스닥`"; }
-        }
-        return "**전일 대비 등락률 상위 최대 5종목**\n"
-                + lines(List.of(ranking(kospi, true), ranking(kospi, false)))
-                + "\n방향별 후보 50개 기준" + (kospi ? "" : " · 상위 10개 중 보통주·우선주·ADR만 집계") + "\n" + SOURCE;
+        return switch (market.strip().toUpperCase(Locale.ROOT)) {
+            case "", "거래대금" -> movers();
+            case "코스피", "KOSPI" -> byMarket(List.of(KOSPI));
+            case "코스닥", "KOSDAQ" -> byMarket(List.of(KOSDAQ));
+            case "나스닥", "NASDAQ" -> byMarket(List.of(NASDAQ));
+            case "전체" -> byMarket(List.of(KOSPI, KOSDAQ, NASDAQ));
+            default -> "사용법 `$급등`, `$급등 거래대금`, `$급등 코스피`, `$급등 코스닥`, `$급등 나스닥`, `$급등 전체`";
+        };
     }
 
-    private CompletableFuture<String> ranking(boolean kospi, boolean up) {
-        String label = (kospi ? "코스피" : "나스닥") + (up ? " 상승" : " 하락");
-        return part(label, () -> rankings.get(label, () -> ranking.render(client, kospi, up, label)));
+    private String domesticMovers() {
+        var rising = part("국내 상승", () -> ranking.domestic(client, true));
+        var falling = part("국내 하락", () -> ranking.domestic(client, false));
+        return rising.join() + "\n\n" + falling.join();
+    }
+
+    private String byMarket(List<MarketRanking.Market> markets) {
+        var sections = new ArrayList<CompletableFuture<String>>();
+        for (var market : markets) {
+            for (boolean up : List.of(true, false)) {
+                String label = market.label + (up ? " 상승" : " 하락");
+                sections.add(part(label, () -> ranking.render(client, market, up, label)));
+            }
+        }
+        return "**전일 대비 상승·하락률 상위 각 최대 10종목**\n\n"
+                + sections.stream().map(CompletableFuture::join).collect(Collectors.joining("\n\n"))
+                + (markets.contains(KOSPI) || markets.contains(KOSDAQ) ? "\n\n국내 ETF·ETN·스팩 제외" : "")
+                + (markets.contains(NASDAQ) ? "\n나스닥은 방향별 상위 20개 중 보통주·우선주·ADR만 집계" : "")
+                + "\n" + SOURCE;
     }
 }

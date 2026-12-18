@@ -75,8 +75,10 @@ class MarketClient {
         return get(NAVER + "marketindex/metals");
     }
 
-    JsonNode ranking(boolean kospi, boolean gainers) {
-        String url = kospi ? DOMESTIC + "stocks/{direction}/KOSPI" : NAVER + "stock/exchange/NASDAQ/{direction}";
-        return get(url + "?page=1&pageSize=50", gainers ? "up" : "down").path("stocks");
+    JsonNode ranking(MarketRanking.Market market, boolean gainers, int page) {
+        String url = market == MarketRanking.Market.NASDAQ
+                ? NAVER + "stock/exchange/NASDAQ/{direction}"
+                : DOMESTIC + "stocks/{direction}/" + market.name();
+        return get(url + "?page={page}&pageSize={size}", gainers ? "up" : "down", page, market.pageSize).path("stocks");
     }
 }

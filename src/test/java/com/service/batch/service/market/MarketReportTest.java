@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import static com.service.batch.service.market.MarketRanking.Market.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
@@ -43,25 +44,25 @@ class MarketReportTest {
     }
 
     @Test
-    void ranksFivePerDirectionAndKeepsOtherSectionsOnFailure() {
+    void ranksTenPerDirectionAndKeepsOtherSectionsOnFailure() {
         var rows = JsonNodeFactory.instance.arrayNode();
         rows.addObject().put("fluctuationsRatio", "N/A");
-        for (int i = 0; i < 7; i++) {
-            rows.addObject().put("itemCode", "A" + i).put("stockName", "종목" + i).put("closePrice", "100")
-                    .put("fluctuationsRatio", 5 - i).put("localTradedAt", "2026-12-16T10:00:00+09:00");
+        for (int i = 0; i < 13; i++) {
+            rows.addObject().put("stockEndType", "stock").put("itemCode", "A" + i).put("stockName", "종목" + i).put("closePrice", "100")
+                    .put("fluctuationsRatio", 11 - i).put("localTradedAt", "2026-12-16T10:00:00+09:00");
         }
-        when(client.ranking(true, true)).thenReturn(rows);
-        when(client.ranking(false, false)).thenThrow(new IllegalStateException());
-        assertThat(report.movers()).contains("5. 종목4", "나스닥 하락 확인 불가").doesNotContain("종목5", "종목6");
+        when(client.ranking(KOSPI, true, 1)).thenReturn(rows);
+        when(client.ranking(NASDAQ, false, 1)).thenThrow(new IllegalStateException());
+        assertThat(report.movers("전체")).contains("10. 종목9", "나스닥 하락 확인 불가", "코스닥 상승 확인 불가").doesNotContain("종목10", "종목11");
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "MARKET_LIVE_TEST", matches = "true")
-    void readsBothMarketsInBothDirections() {
-        String result = new MarketReport(new MarketClient()).movers();
-        assertThat(result).contains("코스피 상승", "코스피 하락", "나스닥 상승", "나스닥 하락", "달러", "원")
+    void readsThreeMarketsInBothDirections() {
+        String result = new MarketReport(new MarketClient()).movers("전체");
+        assertThat(result).contains("코스피 상승", "코스피 하락", "코스닥 상승", "코스닥 하락", "나스닥 상승", "나스닥 하락", "달러", "원")
                 .doesNotContain("확인 불가");
-        assertThat(result.lines().filter(line -> line.startsWith("5. ")).count()).isEqualTo(4);
+        assertThat(result.lines().filter(line -> line.startsWith("10. ")).count()).isGreaterThanOrEqualTo(4);
     }
 
     @Test
@@ -69,12 +70,12 @@ class MarketReportTest {
         var rows = JsonNodeFactory.instance.arrayNode();
         int i = 0;
         for (var code : new String[]{"OLD", "A", "B", "C", "D", "E", "F", "F"}) {
-            rows.addObject().put("itemCode", code).put("stockName", "종목" + code).put("closePrice", "100")
+            rows.addObject().put("stockEndType", "stock").put("itemCode", code).put("stockName", "종목" + code).put("closePrice", "100")
                     .put("fluctuationsRatio", -(++i)).put("localTradedAt", code.equals("OLD")
                             ? "2026-12-15T15:30:00+09:00" : "2026-12-16T10:00:00+09:00");
         }
-        when(client.ranking(true, false)).thenReturn(rows);
-        assertThat(report.movers()).contains("1. 종목F", "2. 종목E", "5. 종목B").doesNotContain("종목OLD", "종목A");
+        when(client.ranking(KOSPI, false, 1)).thenReturn(rows);
+        assertThat(report.movers("코스피")).contains("1. 종목F", "2. 종목E", "6. 종목A").containsOnlyOnce("종목F").doesNotContain("종목OLD");
     }
 
     @Test
@@ -88,8 +89,8 @@ class MarketReportTest {
             when(client.quote(symbol, false)).thenReturn(JsonNodeFactory.instance.objectNode()
                     .put("reutersCode", symbol).put("stockCodeClassificationType", type));
         }
-        when(client.ranking(false, true)).thenReturn(rows);
-        assertThat(report.movers()).contains("종목ORD", "종목ADR", "종목DEPOSITSHS", "3종목")
+        when(client.ranking(NASDAQ, true, 1)).thenReturn(rows);
+        assertThat(report.movers("나스닥")).contains("종목ORD", "종목ADR", "종목DEPOSITSHS", "3종목")
                 .doesNotContain("종목RTS", "종목UNT", "종목WRT", "종목ETFE");
     }
 
@@ -141,7 +142,7 @@ class MarketReportTest {
         assertThat(report.movers("기타")).contains("사용법");
         verifyNoInteractions(client);
         assertThat(report.movers("나스닥")).contains("나스닥 상승", "나스닥 하락").doesNotContain("코스피");
-        verify(client, never()).ranking(eq(true), anyBoolean());
+        verify(client, never()).ranking(eq(KOSPI), anyBoolean(), anyInt());
     }
 
     @Test
@@ -170,8 +171,8 @@ class MarketReportTest {
                         .put("localTradedAt", "2026-12-15T16:00:00-05:00");
             }
         }
-        when(client.ranking(false, true)).thenReturn(up);
-        when(client.ranking(false, false)).thenReturn(down);
+        when(client.ranking(NASDAQ, true, 1)).thenReturn(up);
+        when(client.ranking(NASDAQ, false, 1)).thenReturn(down);
         when(client.quote(anyString(), eq(false))).thenAnswer(invocation -> {
             String symbol = invocation.getArgument(0);
             if (symbol.startsWith("DOWN") || symbol.equals("UP1.O")) throw new IllegalStateException();
@@ -192,7 +193,7 @@ class MarketReportTest {
             rows.addObject().put("symbolCode", "C" + i).put("reutersCode", "C" + i + ".O").put("stockName", "회사" + i)
                     .put("closePrice", 1).put("fluctuationsRatio", 5 - i).put("localTradedAt", "2026-12-15T16:00:00-05:00");
         }
-        when(client.ranking(false, true)).thenReturn(rows);
+        when(client.ranking(NASDAQ, true, 1)).thenReturn(rows);
         when(client.quote(anyString(), eq(false))).thenAnswer(invocation -> {
             started.countDown();
             try {
@@ -202,7 +203,7 @@ class MarketReportTest {
             }
             return null;
         });
-        var task = Thread.startVirtualThread(() -> new MarketRanking().render(client, false, true, "상승"));
+        var task = Thread.startVirtualThread(() -> new MarketRanking().render(client, NASDAQ, true, "상승"));
         assertThat(started.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         task.interrupt();
         assertThat(stopped.await(1, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
@@ -222,11 +223,11 @@ class MarketReportTest {
         var rows = JsonNodeFactory.instance.arrayNode();
         var now = java.time.OffsetDateTime.now();
         for (int days : new int[]{0, 1}) {
-            rows.addObject().put("itemCode", "A" + days).put("stockName", "종목" + days)
+            rows.addObject().put("stockEndType", "stock").put("itemCode", "A" + days).put("stockName", "종목" + days)
                     .put("closePrice", "100").put("fluctuationsRatio", 2 + days)
                     .put("localTradedAt", now.plusDays(days).toString());
         }
-        when(client.ranking(true, true)).thenReturn(rows);
+        when(client.ranking(KOSPI, true, 1)).thenReturn(rows);
         assertThat(report.movers("코스피")).contains("종목0").doesNotContain("종목1");
     }
 

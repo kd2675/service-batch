@@ -32,8 +32,11 @@ public enum WebhookEnum {
             example("", "직전 3시간과 최근 3시간의 기사 제목을 비교")),
     COMMAND_206(206L, Category.RATES_AND_METALS, "$gold", "$g", List.of("$ㅎ"), "$금", "국내 금값과 국제 금·은 시세",
             example("", "국내 금 1g·한 돈과 국제 금·은 선물 시세")),
-    COMMAND_207(207L, Category.STOCKS, "$movers", "$u", List.of("$ㅕ"), "$급등", "상승·하락률 상위 각 5종목",
-            example("", "코스피와 나스닥"), example("코스피", "코스피만 조회"), example("나스닥", "나스닥만 조회")),
+    COMMAND_207(207L, Category.STOCKS, "$movers", "$u", List.of("$ㅕ"), "$급등", "국내 급등락 거래대금 순 · 시장별 등락률",
+            example("", "코스피·코스닥 ±10% 이상, 100억원 이상 · 거래대금 순 각 10종목"),
+            example("거래대금", "기본 조회와 동일 · 국내 ETF·ETN·스팩 제외"),
+            example("코스피", "코스피 상승·하락률 각 10종목"), example("코스닥", "코스닥 상승·하락률 각 10종목"),
+            example("나스닥", "나스닥 상승·하락률 각 최대 10종목"), example("전체", "세 시장의 등락률 순위")),
 
     COMMAND_300(300L, Category.MUSIC, "$music", "$m", List.of("$ㅡ"), "$음악", "무작위로 한 곡 추천"),
     COMMAND_301(301L, Category.MUSIC, "$musicSearch", "$ms", List.of("$ㅡㄴ"), "$음악검색", "가수·곡명 검색",

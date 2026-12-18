@@ -68,6 +68,15 @@ class WebhookCommandsTest {
         verify(mattermost).sendWebhookChannel(org.mockito.ArgumentMatchers.contains("주사위 2개"), eq(dice));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"코스닥", "거래대금", "전체"})
+    void routesMoverOptionsAndListsThemInHelp(String option) {
+        org.mockito.Mockito.when(market.movers(option)).thenReturn(option + " 결과");
+        assertReply("$급등 " + option, option + " 결과");
+        assertReply("$u " + option, option + " 결과");
+        assertThat(WebhookHelp.render("급등")).contains("`$급등 " + option + "`", "100억원", "±10%");
+    }
+
     private void assertReply(String input, String expected) {
         WebhookDTO request = request(input);
         webhook.cmdCall(request);
