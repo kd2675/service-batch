@@ -1,6 +1,7 @@
 package com.service.batch.service.webhook.api.biz;
 
 import com.service.batch.service.market.IndexReport;
+import com.service.batch.service.market.flow.FlowReport;
 import com.service.batch.service.market.MarketIndex;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.market.MarketReport;
@@ -35,8 +36,9 @@ class WebhookCommandsTest {
     private final IndexReport indices = mock(IndexReport.class);
     private final MarketReport market = mock(MarketReport.class);
     private final StockReport stock = mock(StockReport.class);
+    private final FlowReport flow = mock(FlowReport.class);
     private final NewsTrends trends = mock(NewsTrends.class);
-    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, indices, market, stock, trends);
+    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, indices, market, stock, trends, flow);
 
     @Test
     void everyHelpAliasRoutesUnambiguously() {
@@ -105,6 +107,25 @@ class WebhookCommandsTest {
         assertThat(WebhookEnum.find(keys)).contains(command);
         assertThat(WebhookEnum.find(name)).contains(command);
         assertThat(command.commandNames()).contains(keys, name);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"$개미,210,''", "$외국인,211,''", "$기관,212,''", "$연기금,213,''", "$사모펀드,214,''",
+            "$수급 삼성전자,215,삼성전자", "$개미지표,216,''", "$개미지표 120,216,120", "$개미지표 강도,216,강도",
+            "$매집,217,''", "$손절,218,''", "$이상수급,219,''"})
+    void routesInvestorQueriesByWholeCommand(String text, int id, String args) {
+        var command = WebhookEnum.valueOf("COMMAND_" + id);
+        org.mockito.Mockito.when(flow.render(command, args, "bob")).thenReturn("수급 결과");
+        assertReply(text, "수급 결과");
+        verify(flow).render(command, args, "bob");
+        verifyNoInteractions(market, stock, search, indices);
+    }
+
+    @Test
+    void flowOptionsBelongToDetailedHelp() {
+        assertThat(helpReply("$도움말")).containsSubsequence("**기본 수급 조회**", "`$개미`", "`$수급 삼성전자`",
+                "**수급 분석**", "`$개미지표`", "`$이상수급`").doesNotContain("$개미지표 강도", "$개미지표 120");
+        assertThat(helpReply("$도움말 개미지표")).contains("`$개미지표 120`", "`$개미지표 강도`").doesNotContain("**별칭**");
     }
 
     @ParameterizedTest
@@ -232,7 +253,7 @@ class WebhookCommandsTest {
         webhook.cmdCall(request);
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
         verifyNoMoreInteractions(mattermost);
-        verifyNoInteractions(music, search, lotto, indices, market, stock, trends);
+        verifyNoInteractions(music, search, lotto, indices, market, stock, trends, flow);
         return message.getValue();
     }
 
@@ -265,6 +286,7 @@ class WebhookCommandsTest {
 
     private static WebhookDTO request(String text) {
         WebhookDTO request = new WebhookDTO();
+        request.setWebhookType("bob");
         request.setText(text);
         return request;
     }

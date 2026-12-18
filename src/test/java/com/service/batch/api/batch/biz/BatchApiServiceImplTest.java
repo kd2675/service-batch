@@ -7,6 +7,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.service.coin.api.biz.ins.InsCoinService;
 import com.service.batch.service.lotto.biz.LottoService;
+import com.service.batch.service.market.flow.FlowCollector;
 import com.service.batch.service.reset.api.biz.Reset;
 import com.service.batch.service.sport.biz.ReserveSportSVC;
 import com.service.batch.service.stock.biz.StockService;
@@ -55,6 +56,8 @@ class BatchApiServiceImplTest {
     @Mock
     private StockService stockService;
     @Mock
+    private FlowCollector flowCollector;
+    @Mock
     private ReserveSportSVC reserveSportSVC;
     @Mock
     private MySqlNamedLock mySqlNamedLock;
@@ -64,6 +67,12 @@ class BatchApiServiceImplTest {
     private Executor asyncTaskExecutor;
     @InjectMocks
     private BatchApiServiceImpl service;
+
+    @Test
+    void scheduledServiceRequestRunsStockCollector() {
+        service.serviceAsync(BatchServiceRequest.builder().jobType("importStockFlow").build());
+        verify(flowCollector).collect();
+    }
 
     @Test
     void skipsNewsFlashBeforeCreatingMetadataDuringReset() throws Exception {

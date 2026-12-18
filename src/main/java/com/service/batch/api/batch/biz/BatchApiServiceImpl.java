@@ -8,6 +8,7 @@ import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.reset.api.biz.Reset;
 import com.service.batch.service.sport.biz.ReserveSportSVC;
 import com.service.batch.service.stock.biz.StockService;
+import com.service.batch.service.market.flow.FlowCollector;
 import com.service.batch.utils.MattermostResetState;
 import com.service.batch.utils.enums.ChannelEnum;
 import lombok.RequiredArgsConstructor;
@@ -61,6 +62,7 @@ public class BatchApiServiceImpl implements BatchApiService{
             "reset",
             "saveCoinDataBTC",
             "logCacheStats",
+            FlowCollector.JOB,
             "beforeCheckJangsung"
     );
 
@@ -71,6 +73,7 @@ public class BatchApiServiceImpl implements BatchApiService{
     private final Reset reset;
     private final InsCoinService insCoinService;
     private final StockService stockService;
+    private final FlowCollector flowCollector;
     private final ReserveSportSVC reserveSportSVC;
     private final MySqlNamedLock mySqlNamedLock;
     private final MattermostResetState mattermostResetState;
@@ -249,6 +252,7 @@ public class BatchApiServiceImpl implements BatchApiService{
                 case "checkPension" -> lottoService.checkPension();
                 case "reset" -> reset.mattermostDelReset();
                 case "saveCoinDataBTC" -> insCoinService.saveCoinDataBTC();
+                case FlowCollector.JOB -> flowCollector.collect();
                 case "logCacheStats" -> stockService.logCacheStats();
                 case "beforeCheckJangsung" -> reserveSportSVC.beforeCheckJangsung(
                         requiredParameter(request.getParameters(), "year"),

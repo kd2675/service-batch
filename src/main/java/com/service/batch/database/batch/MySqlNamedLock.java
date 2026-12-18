@@ -26,13 +26,30 @@ public class MySqlNamedLock {
     private final DataSource dataSource;
 
     public boolean runIfAcquired(String lockName, Callable<?> action) throws Exception {
+        return runChecked(lockName, ignored -> action.call());
+    }
+
+    @FunctionalInterface
+    public interface LockedTask {
+        void run(Runnable checkOwner) throws Exception;
+    }
+
+    // Long external requests can outlive a MySQL session. Check on the owning connection.
+    public boolean runChecked(String lockName, LockedTask action) throws Exception {
         try (Connection connection = dataSource.getConnection()) {
             if (!execute(connection, "SELECT GET_LOCK(?, 0)", lockName)) {
                 return false;
             }
 
             try {
-                action.call();
+                action.run(() -> {
+                    try {
+                        if (!execute(connection, "SELECT IS_USED_LOCK(?) = CONNECTION_ID()", lockName))
+                            throw new IllegalStateException("Named lock ownership lost");
+                    } catch (SQLException e) {
+                        throw new IllegalStateException("Cannot verify named lock ownership", e);
+                    }
+                });
                 return true;
             } finally {
                 release(connection, lockName);

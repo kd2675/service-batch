@@ -3,6 +3,7 @@ package com.service.batch.service.webhook.api.biz;
 import com.service.batch.cron.writer.MattermostWriter;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.service.market.IndexReport;
+import com.service.batch.service.market.flow.FlowReport;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
 import com.service.batch.service.market.MarketReport;
@@ -33,7 +34,7 @@ class WebhookNewsCommandsTest {
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
     private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, mock(MusicSVC.class),
             search, mock(LottoService.class), mock(IndexReport.class),
-            mock(MarketReport.class), mock(StockReport.class), mock(NewsTrends.class));
+            mock(MarketReport.class), mock(StockReport.class), mock(NewsTrends.class), mock(FlowReport.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"$scn", "$scni 키워드", "$scnd 3", "$subscribeNews", "$subscribeNewsIns 키워드", "$subscribeNewsDel 3"})

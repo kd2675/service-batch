@@ -38,6 +38,20 @@ public enum WebhookEnum {
             example("코스피", "코스피 상승·하락률 각 10종목"), example("코스닥", "코스닥 상승·하락률 각 10종목"),
             example("나스닥", "나스닥 상승·하락률 각 최대 10종목"), example("전체", "세 시장의 등락률 순위")),
 
+    COMMAND_210(210L, Category.FLOWS, "$개미", "개인 순매수 상위"),
+    COMMAND_211(211L, Category.FLOWS, "$외국인", "외국인 순매수 상위"),
+    COMMAND_212(212L, Category.FLOWS, "$기관", "기관 순매수 상위"),
+    COMMAND_213(213L, Category.FLOWS, "$연기금", "기금(한투) 순매수 상위"),
+    COMMAND_214(214L, Category.FLOWS, "$사모펀드", "사모펀드 순매수 상위"),
+    COMMAND_215(215L, Category.FLOWS, "$수급", "종목별 5거래일 수급",
+            example("삼성전자", "종목명으로 조회"), example("005930", "종목코드로 조회")),
+    COMMAND_216(216L, Category.FLOW_STATS, "$개미지표", "개인 순매수 이후 수익률",
+            example("", "최근 60개 선정일 · 1·5·20거래일 후 성과"),
+            example("120", "최근 120개 선정일 분석"), example("강도", "거래대금 대비 순매수 비율 기준")),
+    COMMAND_217(217L, Category.FLOW_STATS, "$매집", "5거래일 이상 연속 순매수"),
+    COMMAND_218(218L, Category.FLOW_STATS, "$손절", "하락 종목 중 개인 순매도 급증"),
+    COMMAND_219(219L, Category.FLOW_STATS, "$이상수급", "평소보다 큰 순매수"),
+
     COMMAND_300(300L, Category.MUSIC, "$music", "$m", List.of("$ㅡ"), "$음악", "무작위로 한 곡 추천"),
     COMMAND_301(301L, Category.MUSIC, "$musicSearch", "$ms", List.of("$ㅡㄴ"), "$음악검색", "가수·곡명 검색",
             example("아이유 밤편지", "기본 5곡"), example("'아이유 밤편지' 0 10", "첫 페이지(0), 최대 10곡")),
@@ -69,6 +83,8 @@ public enum WebhookEnum {
         WORK("출퇴근"),
         NEWS("뉴스"),
         STOCKS("주식"),
+        FLOWS("기본 수급 조회"),
+        FLOW_STATS("수급 분석"),
         RATES_AND_METALS("환율·귀금속"),
         MUSIC("음악"),
         GAMES("게임·로또"),
@@ -91,6 +107,10 @@ public enum WebhookEnum {
     private final List<Example> examples;
     private final List<String> normalizedNames;
 
+    WebhookEnum(Long id, Category category, String name, String description, Example... examples) {
+        this(id, category, name, name, List.of(), name, description, examples);
+    }
+
     WebhookEnum(Long id, Category category, String key, String shortKey, List<String> keyboardAliases,
                 String koreanName, String value, Example... examples) {
         this.id = id;
@@ -105,7 +125,7 @@ public enum WebhookEnum {
     }
 
     public Stream<String> names() {
-        return Stream.concat(Stream.of(key, shortKey), aliases.stream());
+        return Stream.concat(Stream.of(key, shortKey), aliases.stream()).distinct();
     }
 
     public String commandNames() {

@@ -48,6 +48,7 @@ final class WebhookHelp {
         }
         String aliases = command.names().filter(alias -> !alias.equals(name))
                 .map(alias -> "`" + alias + "`").collect(Collectors.joining(" · "));
+        if (aliases.isEmpty()) return out.toString();
         return out.append("\n\n**별칭** ").append(aliases).toString();
     }
 

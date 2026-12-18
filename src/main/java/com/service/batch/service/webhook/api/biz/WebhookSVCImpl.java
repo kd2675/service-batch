@@ -3,6 +3,7 @@ package com.service.batch.service.webhook.api.biz;
 
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.service.market.IndexReport;
+import com.service.batch.service.market.flow.FlowReport;
 import com.service.batch.service.market.MarketIndex;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.news.search.RecentNewsQuery;
@@ -45,6 +46,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     private final MarketReport market;
     private final StockReport stock;
     private final NewsTrends trends;
+    private final FlowReport flow;
 
     @Override
     public void notRun(WebhookDTO webhookDTO){
@@ -78,6 +80,9 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_202 -> request -> mattermostUtil.sendWebhookChannel(
                     arguments.isEmpty() ? market.exchange() : market.convert(arguments), request);
             case COMMAND_203 -> request -> mattermostUtil.sendWebhookChannel(stock.render(arguments), request);
+            case COMMAND_210, COMMAND_211, COMMAND_212, COMMAND_213, COMMAND_214,
+                 COMMAND_215, COMMAND_216, COMMAND_217, COMMAND_218, COMMAND_219 ->
+                    request -> mattermostUtil.sendWebhookChannel(flow.render(command.get(), arguments, request.getWebhookType()), request);
             case COMMAND_204 -> noArgs(parts[0], arguments, trends::issues);
             case COMMAND_205 -> noArgs(parts[0], arguments, trends::rising);
             case COMMAND_206 -> noArgs(parts[0], arguments, market::gold);

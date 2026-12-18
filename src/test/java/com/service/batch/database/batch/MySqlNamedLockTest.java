@@ -23,6 +23,29 @@ import static org.mockito.Mockito.when;
 class MySqlNamedLockTest {
 
     @Test
+    void checkedWorkStopsIfTheOwningConnectionLosesItsLock() throws Exception {
+        DataSource source = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        when(source.getConnection()).thenReturn(connection);
+        var acquire = mock(PreparedStatement.class);
+        var owner = mock(PreparedStatement.class);
+        var release = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SELECT GET_LOCK(?, 0)")).thenReturn(acquire);
+        when(connection.prepareStatement("SELECT IS_USED_LOCK(?) = CONNECTION_ID()")).thenReturn(owner);
+        when(connection.prepareStatement("SELECT RELEASE_LOCK(?)")).thenReturn(release);
+        var held = result(1);
+        var lost = result(0);
+        var released = result(1);
+        when(acquire.executeQuery()).thenReturn(held);
+        when(owner.executeQuery()).thenReturn(lost);
+        when(release.executeQuery()).thenReturn(released);
+        assertThatThrownBy(() -> new MySqlNamedLock(source).runChecked("stock", Runnable::run))
+                .hasMessageContaining("ownership lost");
+        verify(release).executeQuery();
+        verify(connection).close();
+    }
+
+    @Test
     void runsOnlyWhileNamedLockIsHeld() throws Exception {
         DataSource dataSource = mock(DataSource.class);
         Connection connection = mock(Connection.class);
