@@ -3,25 +3,20 @@ package com.service.batch.cron.reader;
 import com.service.batch.database.crawling.repository.NewsREP;
 import com.service.batch.utils.NaverApiUtil;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
-import jakarta.persistence.EntityManagerFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.http.ResponseEntity;
 
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -102,18 +97,5 @@ class NewsReaderTest {
         assertThatThrownBy(() -> newsReader.collectNaverNews(
                 LocalDateTime.of(2026, 12, 3, 2, 40), LocalDateTime.of(2026, 12, 3, 2, 45)))
                 .isInstanceOf(IllegalStateException.class);
-    }
-
-    @Test
-    void archivesOnlyArticlesOlderThanThreeDaysInSeoul() {
-        ZoneId seoul = ZoneId.of("Asia/Seoul");
-        LocalDateTime lowerBound = LocalDateTime.now(seoul).minusDays(3);
-        var reader = newsReader.newsFindAllFixPage0(mock(EntityManagerFactory.class));
-        LocalDateTime upperBound = LocalDateTime.now(seoul).minusDays(3);
-        Map<?, ?> parameters = (Map<?, ?>) ReflectionTestUtils.getField(reader, "parameterValues");
-
-        assertThat((LocalDateTime) parameters.get("date")).isBetween(lowerBound, upperBound);
-        assertThat(ReflectionTestUtils.getField(reader, "queryString").toString())
-                .contains("e.pubDate < :date", "order by e.pubDate, e.id");
     }
 }

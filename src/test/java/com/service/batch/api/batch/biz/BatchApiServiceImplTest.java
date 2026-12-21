@@ -23,6 +23,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 import org.springframework.batch.core.BatchStatus;
+import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.JobParameters;
@@ -85,6 +86,47 @@ class BatchApiServiceImplTest {
         assertThat(result).isEqualTo(BatchExecutionResult.SKIPPED_RESETTING);
         verify(jobLauncher, never()).run(any(), any());
         verify(mySqlNamedLock, never()).runIfAcquired(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"delNewsJob", "archiveNewsJob"})
+    void cleanupAndArchivalUseIndependentLocksOnAllPaths(String jobType) throws Exception {
+        var request = BatchExecuteRequest.builder().jobType(jobType).build();
+        when(jobRegistry.getJob(jobType)).thenReturn(org.mockito.Mockito.mock(Job.class));
+        assertThat(service.executeAsync(request)).isEqualTo(BatchExecutionResult.SKIPPED_ALREADY_RUNNING);
+        assertThat(service.execute(request)).isEqualTo(BatchExecutionResult.SKIPPED_ALREADY_RUNNING);
+        assertThat(service.executePersisted(request, "run")).isEqualTo(BatchExecutionResult.SKIPPED_ALREADY_RUNNING);
+        verify(mySqlNamedLock).submitIfAcquired(eq("service-batch:" + jobType), eq(asyncTaskExecutor), any());
+        verify(mySqlNamedLock, org.mockito.Mockito.times(2)).runIfAcquired(eq("service-batch:" + jobType), any());
+        verify(jobLauncher, never()).run(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COMPLETED", "BACKLOG", "FAILED"})
+    void reportsBacklogOnlyWhenTheArchiveCommittedSuccessfully(String expected) throws Exception {
+        Job job = org.mockito.Mockito.mock(Job.class);
+        var execution = new JobExecution(42L);
+        execution.setStatus("FAILED".equals(expected) ? BatchStatus.FAILED : BatchStatus.COMPLETED);
+        execution.setExitStatus("COMPLETED".equals(expected) ? ExitStatus.COMPLETED : new ExitStatus("BACKLOG"));
+        when(jobRegistry.getJob("archiveNewsJob")).thenReturn(job);
+        when(jobLauncher.run(eq(job), any())).thenReturn(execution);
+        when(mySqlNamedLock.submitIfAcquired(eq("service-batch:archiveNewsJob"), eq(asyncTaskExecutor), any()))
+                .thenAnswer(call -> {
+                    call.<Runnable>getArgument(2).run();
+                    return true;
+                });
+        Logger events = (Logger) LoggerFactory.getLogger("second.operations.batch");
+        var log = new ListAppender<ILoggingEvent>();
+        log.start();
+        events.addAppender(log);
+        try {
+            service.executeAsync(BatchExecuteRequest.builder().jobType("archiveNewsJob").build());
+            assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage).singleElement()
+                    .asString().startsWith("event=batch_finished job=archiveNewsJob result=" + expected + " executionId=42 ");
+        } finally {
+            events.detachAppender(log);
+            log.stop();
+        }
     }
 
     @Test

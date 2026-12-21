@@ -13,22 +13,10 @@ import java.util.Arrays;
 
 @Configuration
 public class NewsComposeWriter {
-    public static final String SAVE_OLD_NEWS_AND_DEL_ALL_NEWS = "saveOldNewsAndDelAllNews";
     public static final String SEND_NEWS_TO_MATTERMOST_AND_SAVE_MATTERMOST_SENT_AND_UPD_SEND_YN = "sendNewsToMattermostAndSaveMattermostSentAndUpdSendYn";
     public static final String SEND_NEWS_FLASH_TO_MATTERMOST_AND_SAVE_MATTERMOST_SENT_AND_UPD_SEND_YN = "sendNewsFlashToMattermostAndSaveMattermostSentAndUpdSendYn";
     public static final String SEND_NEWS_MARKETING_TO_MATTERMOST_AND_SAVE_MATTERMOST_SENT_AND_UPD_SEND_YN = "sendNewsMarketingToMattermostAndSaveMattermostSentAndUpdSendYn";
     public static final String SEND_NEWS_STOCK_TO_MATTERMOST_AND_SAVE_MATTERMOST_SENT_AND_UPD_SEND_YN = "sendNewsStockToMattermostAndSaveMattermostSentAndUpdSendYn";
-
-    @Bean(name = SAVE_OLD_NEWS_AND_DEL_ALL_NEWS)
-    @StepScope
-    public CompositeItemWriter<NewsEntity> saveOldNewsAndDelAllNews(
-            @Qualifier(NewsWriter.OLD_NEWS_SAVE) BasicWriter<NewsEntity> oldNewsSave,
-            @Qualifier(NewsWriter.DEL_ALL_NEWS) BasicWriter<NewsEntity> newsDelAll
-    ) {
-        CompositeItemWriter<NewsEntity> compositeItemWriter = new CompositeItemWriter<>();
-        compositeItemWriter.setDelegates(Arrays.asList(oldNewsSave, newsDelAll));
-        return compositeItemWriter;
-    }
 
     @Bean(name = SEND_NEWS_TO_MATTERMOST_AND_SAVE_MATTERMOST_SENT_AND_UPD_SEND_YN)
     @StepScope

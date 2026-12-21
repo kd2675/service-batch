@@ -1,5 +1,6 @@
 package com.service.batch;
 
+import com.service.batch.cron.step.NewsStep;
 import com.service.batch.cron.writer.NewsWriter;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.database.crawling.entity.NewsEntity;
@@ -10,7 +11,16 @@ import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.utils.MattermostUtil;
 import org.springframework.http.ResponseEntity;
 import org.junit.jupiter.api.Test;
+import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.JobExecution;
+import org.springframework.batch.core.JobInstance;
+import org.springframework.batch.core.JobParameters;
+import org.springframework.batch.core.JobParametersBuilder;
+import org.springframework.batch.core.launch.JobLauncher;
+import org.springframework.batch.core.repository.JobRepository;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.batch.core.StepExecution;
 import org.springframework.batch.core.configuration.JobRegistry;
 import org.springframework.batch.core.scope.context.JobSynchronizationManager;
@@ -37,13 +47,23 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 @ActiveProfiles("test")
 @SpringBootTest(properties = {"batch.dispatch.enabled=false", "news.search.enabled=false"})
@@ -118,11 +138,152 @@ class ServiceBatchApplicationTest {
     void registersIndependentNewsCollectionJobs() throws Exception {
         JobSynchronizationManager.register(new JobExecution(1L));
         try {
+            assertThat(((SimpleJob) jobs.getJob("archiveNewsJob")).getStepNames())
+                    .containsExactly("saveOldNewsAndDelAllNewsStep");
+            assertThat(((SimpleJob) jobs.getJob("delNewsJob")).getStepNames())
+                    .containsExactly("sentNewsStep");
             assertThat(((SimpleJob) jobs.getJob("insNewsJob")).getStepNames()).containsExactly("insNewsStep");
             assertThat(((SimpleJob) jobs.getJob("insRssNewsJob")).getStepNames()).containsExactly("insRssNewsStep");
         } finally {
             JobSynchronizationManager.release();
         }
+    }
+
+    @Test
+    void archivesInShortTransactionsAndResumesAfterCopyRollback() throws Exception {
+        var jdbc = new JdbcTemplate(context.getBean("crawlingMasterDatasource", javax.sql.DataSource.class));
+        var cutoff = LocalDateTime.now(ZoneId.of("Asia/Seoul")).minusDays(3).withNano(0);
+        news.deleteAllInBatch();
+        try {
+            // Same publication time across pages, different IDs. A newer row must stay in NEWS.
+            jdbc.update("""
+                    INSERT INTO NEWS(title,content,link,pubDate,create_date,update_date,sendYn,visitCnt,commentCnt)
+                    SELECT CONCAT('article-', X), 'content', CONCAT('link-', X), ?, ?, ?, 'y', 10, 20
+                    FROM SYSTEM_RANGE(1, 2147)
+                    """, cutoff.minusMinutes(1), cutoff, cutoff);
+            jdbc.update("""
+                    INSERT INTO NEWS(title,content,link,pubDate,create_date,update_date)
+                    VALUES ('keep','content','keep',?,?,?)
+                    """, cutoff.plusMinutes(1), cutoff, cutoff);
+            var faulty = mock(NewsREP.class, delegatesTo(news));
+            // Commit the first 250. Fail after executing the second DELETE to test both rollbacks.
+            doAnswer(call -> news.deleteArchivedRows(call.getArgument(0)))
+                    .doAnswer(call -> {
+                        news.deleteArchivedRows(call.getArgument(0));
+                        return 0;
+                    }).when(faulty).deleteArchivedRows(anyList());
+            var failed = runArchive(faulty);
+            assertThat(failed.getStatus()).isEqualTo(BatchStatus.FAILED);
+            assertThat(failed.getFailureExceptions().getFirst()).hasMessageContaining("Archive delete count mismatch");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM OLD_NEWS", Long.class)).isEqualTo(250);
+            assertThat(news.count()).isEqualTo(1898);
+
+            var retry = mock(NewsREP.class, delegatesTo(news));
+            var completed = runArchive(retry);
+            verify(retry, times(8)).lockArchiveIds(any(), eq(250));
+            verify(retry, times(8)).copyArchiveRows(anyList(), any());
+            verify(retry, times(8)).deleteArchivedRows(anyList());
+            assertThat(completed.getStatus()).isEqualTo(BatchStatus.COMPLETED);
+            assertThat(completed.getCommitCount()).isEqualTo(8);
+            assertThat(completed.getReadCount()).isEqualTo(1897);
+            assertThat(completed.getWriteCount()).isEqualTo(1897);
+            assertThat(news.findAll()).extracting(NewsEntity::getTitle).containsExactly("keep");
+            assertThat(runArchive(news).getWriteCount()).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM OLD_NEWS", Long.class)).isEqualTo(2147);
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(DISTINCT link) FROM OLD_NEWS
+                    WHERE sendYn = 'n' AND visitCnt=0 AND commentCnt=0 AND content='content'
+                      AND create_date=update_date AND pubDate=?
+                    """, Long.class, cutoff.minusMinutes(1))).isEqualTo(2147);
+        } finally {
+            jdbc.update("DELETE FROM NEWS");
+            jdbc.update("DELETE FROM OLD_NEWS");
+        }
+    }
+
+    @Test
+    void exactLimitIsCompleteButOverflowIsReportedUntilNextRun() throws Exception {
+        var jdbc = new JdbcTemplate(context.getBean("crawlingMasterDatasource", javax.sql.DataSource.class));
+        // Use Spring Batch's actual metadata schema on the isolated H2 database. JPA-generated
+        // legacy tables lack CREATE_TIME and incorrectly make JOB_NAME unique across runs.
+        var metadata = context.getBean("batchMasterDatasource", javax.sql.DataSource.class);
+        try (var connection = metadata.getConnection()) {
+            assertThat(connection.getMetaData().getURL()).startsWith("jdbc:h2:mem:service-batch-context-");
+        }
+        new ResourceDatabasePopulator(
+                new ClassPathResource("org/springframework/batch/core/schema-drop-h2.sql"),
+                new ClassPathResource("org/springframework/batch/core/schema-h2.sql")).execute(metadata);
+        var batch = new JdbcTemplate(metadata);
+        var launcher = context.getBean(JobLauncher.class);
+        var job = jobs.getJob("archiveNewsJob");
+        var past = LocalDateTime.now(ZoneId.of("Asia/Seoul")).minusDays(4);
+        news.deleteAllInBatch();
+        try {
+            for (int size : List.of(3000, 3001)) {
+                jdbc.update("""
+                        INSERT INTO NEWS(title,content,link,pubDate,create_date,update_date)
+                        SELECT 'title', 'content', CONCAT('link-', X), ?, ?, ? FROM SYSTEM_RANGE(1, ?)
+                        """, past, past, past, size);
+                var execution = launcher.run(job, new JobParametersBuilder().addLong("size", (long) size).toJobParameters());
+                assertThat(execution.getStatus()).isEqualTo(BatchStatus.COMPLETED);
+                String expected = size == 3000 ? "COMPLETED" : "BACKLOG";
+                assertThat(execution.getExitStatus().getExitCode()).isEqualTo(expected);
+                assertThat(batch.queryForObject("SELECT EXIT_CODE FROM BATCH_JOB_EXECUTION WHERE JOB_EXECUTION_ID=?",
+                        String.class, execution.getId())).isEqualTo(expected);
+                assertThat(execution.getStepExecutions()).singleElement()
+                        .satisfies(step -> assertThat(step.getWriteCount()).isEqualTo(3000));
+                assertThat(news.count()).isEqualTo(size - 3000);
+                var resume = runArchive(news);
+                assertThat(resume.getWriteCount()).isEqualTo(size - 3000);
+                assertThat(resume.getExitStatus().getExitCode()).isEqualTo("COMPLETED");
+            }
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM OLD_NEWS", Long.class)).isEqualTo(6001);
+        } finally {
+            jdbc.update("DELETE FROM NEWS");
+            jdbc.update("DELETE FROM OLD_NEWS");
+        }
+    }
+
+    @Test
+    void concurrentCollectionSurvivesArchiveOfAlreadyLockedIds() throws Exception {
+        var jdbc = new JdbcTemplate(context.getBean("crawlingMasterDatasource", javax.sql.DataSource.class));
+        var selected = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        var paused = mock(NewsREP.class, delegatesTo(news));
+        doAnswer(call -> {
+            selected.countDown();
+            if (!proceed.await(8, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out waiting for collector");
+            return news.copyArchiveRows(call.getArgument(0), call.getArgument(1));
+        }).when(paused).copyArchiveRows(anyList(), any());
+        news.deleteAllInBatch();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var now = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
+            news.saveAndFlush(NewsEntity.builder().link("old").title("old").content("old").pubDate(now.minusDays(4)).build());
+            var archive = pool.submit(() -> runArchive(paused));
+            try {
+                assertThat(selected.await(5, TimeUnit.SECONDS)).isTrue();
+                new TransactionTemplate(crawlingTransaction).executeWithoutResult(status -> {
+                    assertThat(news.findExistingLinksForUpdate(List.of("fresh"))).isEmpty();
+                    news.saveAndFlush(NewsEntity.builder().link("fresh").title("fresh").content("fresh").pubDate(now).build());
+                });
+            } finally {
+                proceed.countDown();
+            }
+            assertThat(archive.get(5, TimeUnit.SECONDS).getStatus()).isEqualTo(BatchStatus.COMPLETED);
+            assertThat(news.findAll()).extracting(NewsEntity::getLink).containsExactly("fresh");
+            assertThat(jdbc.queryForList("SELECT link FROM OLD_NEWS", String.class)).containsExactly("old");
+        } finally {
+            jdbc.update("DELETE FROM NEWS");
+            jdbc.update("DELETE FROM OLD_NEWS");
+        }
+    }
+
+    private StepExecution runArchive(NewsREP repository) throws Exception {
+        var step = new NewsStep().saveOldNewsAndDelAllNewsStep(mock(JobRepository.class), crawlingTransaction, repository);
+        var job = new JobExecution(new JobInstance(1L, "archiveNewsJob"), 1L, new JobParameters());
+        var execution = new StepExecution(step.getName(), job, 1L);
+        step.execute(execution);
+        return execution;
     }
 
     @Test

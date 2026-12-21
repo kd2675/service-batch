@@ -51,6 +51,7 @@ public class BatchApiServiceImpl implements BatchApiService{
             NewsJob.INS_NEWS_JOB,
             NewsJob.INS_RSS_NEWS_JOB,
             NewsJob.SEND_NEWS_FLASH_JOB,
+            NewsJob.ARCHIVE_NEWS_JOB,
             NewsJob.DEL_NEWS_JOB
     );
     private static final Set<String> SERVICE_JOB_TYPES = Set.of(
@@ -214,8 +215,10 @@ public class BatchApiServiceImpl implements BatchApiService{
         long durationMs = execution.getStartTime() == null || execution.getEndTime() == null
                 ? TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
                 : Math.max(0, Duration.between(execution.getStartTime(), execution.getEndTime()).toMillis());
+        boolean backlog = NewsJob.ARCHIVE_NEWS_JOB.equals(jobType) && execution.getStatus() == BatchStatus.COMPLETED
+                && NewsJob.ARCHIVE_BACKLOG.equals(execution.getExitStatus().getExitCode());
         BATCH_EVENTS.info("event=batch_finished job={} result={} executionId={} durationMs={}",
-                jobType, execution.getStatus(), execution.getId(), durationMs);
+                jobType, backlog ? NewsJob.ARCHIVE_BACKLOG : execution.getStatus(), execution.getId(), durationMs);
         return execution;
     }
 

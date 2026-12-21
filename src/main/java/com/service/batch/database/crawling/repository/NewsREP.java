@@ -3,6 +3,7 @@ package com.service.batch.database.crawling.repository;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.dto.NewsHeadline;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.lang.NonNull;
@@ -37,4 +38,24 @@ public interface NewsREP extends JpaRepository<NewsEntity, Long> {
 
     @Query(value = "SELECT link FROM NEWS WHERE link IN (:links) FOR UPDATE", nativeQuery = true)
     List<String> findExistingLinksForUpdate(@NonNull @Param("links") Collection<String> links);
+
+    @Query(value = """
+            SELECT id FROM NEWS WHERE pubDate < :cutoff
+            ORDER BY pubDate, id LIMIT :batchSize FOR UPDATE
+            """, nativeQuery = true)
+    List<Long> lockArchiveIds(@Param("cutoff") LocalDateTime cutoff, @Param("batchSize") int batchSize);
+
+    // Match the former archive writer: new identity and audit times, unsent, zero counters.
+    @Modifying
+    @Query(value = """
+            INSERT INTO OLD_NEWS
+                (category, company, title, content, link, pubDate, create_date, update_date, sendYn, visitCnt, commentCnt)
+            SELECT category, company, title, content, link, pubDate, :now, :now, 'n', 0, 0
+            FROM NEWS WHERE id IN (:ids) ORDER BY pubDate, id
+            """, nativeQuery = true)
+    int copyArchiveRows(@Param("ids") List<Long> ids, @Param("now") LocalDateTime now);
+
+    @Modifying
+    @Query(value = "DELETE FROM NEWS WHERE id IN (:ids)", nativeQuery = true)
+    int deleteArchivedRows(@Param("ids") List<Long> ids);
 }

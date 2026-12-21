@@ -17,6 +17,8 @@ public class NewsJob {
     public static final String SEND_NEWS_FLASH_JOB = "sendNewsFlashJob";
     public static final String SEND_NEWS_MARKETING_JOB = "sendNewsMarketingJob";
     public static final String SEND_NEWS_STOCK_JOB = "sendNewsStockJob";
+    public static final String ARCHIVE_BACKLOG = "BACKLOG";
+    public static final String ARCHIVE_NEWS_JOB = "archiveNewsJob";
     public static final String DEL_NEWS_JOB = "delNewsJob";
 
     @Bean(name = INS_NEWS_JOB)
@@ -76,15 +78,14 @@ public class NewsJob {
                 .build();
     }
 
+    @Bean(name = ARCHIVE_NEWS_JOB)
+    public Job archiveNewsJob(JobRepository jobRepository,
+                              @Qualifier(NewsStep.SAVE_OLD_NEWS_AND_DEL_ALL_NEWS_STEP) Step archive) {
+        return new JobBuilder(ARCHIVE_NEWS_JOB, jobRepository).start(archive).build();
+    }
+
     @Bean(name = DEL_NEWS_JOB)
-    public Job delNewsJob(
-            JobRepository jobRepository,
-            @Qualifier(NewsStep.SENT_NEWS_STEP) Step step0,
-            @Qualifier(NewsStep.SAVE_OLD_NEWS_AND_DEL_ALL_NEWS_STEP) Step step1
-    ) {
-        return new JobBuilder(DEL_NEWS_JOB, jobRepository)
-                .start(step0)
-                .next(step1)
-                .build();
+    public Job delNewsJob(JobRepository jobRepository, @Qualifier(NewsStep.SENT_NEWS_STEP) Step cleanup) {
+        return new JobBuilder(DEL_NEWS_JOB, jobRepository).start(cleanup).build();
     }
 }

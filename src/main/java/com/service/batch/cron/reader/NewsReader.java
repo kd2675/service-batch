@@ -2,7 +2,6 @@ package com.service.batch.cron.reader;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.service.batch.cron.common.DelJpaPagingItemReader;
 import com.service.batch.cron.enums.NewsKeywordEnum;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.NewsREP;
@@ -15,7 +14,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.StepExecution;
-import org.springframework.batch.item.database.JpaPagingItemReader;
 import org.springframework.batch.item.support.ListItemReader;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,7 +41,6 @@ public class NewsReader {
     public static final String FIND_TOP_15_NEWS_FLASH = "findTop15NewsFlash";
     public static final String FIND_TOP_15_NEWS_MARKETING = "findTop15NewsMarketing";
     public static final String FIND_TOP_15_NEWS_STOCK = "findTop15NewsStock";
-    public static final String FIND_ALL_NEWS_FIX_PAGE_0 = "findAllNewsFixPage0";
 
     private final NewsREP newsREP;
     private final NaverApiUtil naverApiUtil;
@@ -110,22 +107,6 @@ public class NewsReader {
         return new ListItemReader<>(
                 newsREP.findTop15BySendYnAndCategoryInOrderByIdDesc("n", NewsKeywordEnum.getNewsStockKeywordValue())
         );
-    }
-
-    @Bean(name = FIND_ALL_NEWS_FIX_PAGE_0, destroyMethod = "")
-    @StepScope
-    public JpaPagingItemReader<NewsEntity> newsFindAllFixPage0(@Qualifier("crawlingEntityManagerFactory") EntityManagerFactory entityManagerFactory) {
-        JpaPagingItemReader<NewsEntity> reader = new DelJpaPagingItemReader<>();
-
-        reader.setName("jpaPagingItemReader");
-        reader.setPageSize(PAGE_SIZE);
-        reader.setEntityManagerFactory(entityManagerFactory);
-        reader.setQueryString("SELECT e FROM NewsEntity e WHERE e.pubDate < :date order by e.pubDate, e.id");
-
-        HashMap<String, Object> param = new HashMap<>();
-        param.put("date", LocalDateTime.now(SEOUL).minusDays(3));
-        reader.setParameterValues(param);
-        return reader;
     }
 
     NaverScan collectNaverNews(LocalDateTime from, LocalDateTime to) {

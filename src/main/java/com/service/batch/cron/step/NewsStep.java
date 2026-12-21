@@ -12,6 +12,7 @@ import com.service.batch.cron.writer.NewsWriter;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.entity.NewsEntity;
+import com.service.batch.database.crawling.repository.NewsREP;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
 import com.service.batch.service.news.api.vo.RssNewsItemVO;
 import org.springframework.batch.core.Step;
@@ -182,14 +183,10 @@ public class NewsStep {
     public Step saveOldNewsAndDelAllNewsStep(
             JobRepository jobRepository,
             @Qualifier("crawlingTransactionManager") PlatformTransactionManager platformTransactionManager,
-            @Qualifier(NewsReader.FIND_ALL_NEWS_FIX_PAGE_0) JpaPagingItemReader<NewsEntity> itemReader,
-            @Qualifier(NewsComposeWriter.SAVE_OLD_NEWS_AND_DEL_ALL_NEWS) CompositeItemWriter<NewsEntity> itemCompose
+            NewsREP news
     ) {
         return new StepBuilder(SAVE_OLD_NEWS_AND_DEL_ALL_NEWS_STEP, jobRepository)
-//                .allowStartIfComplete(true)
-                .<NewsEntity, NewsEntity>chunk(CHUNK_SIZE, platformTransactionManager)
-                .reader(itemReader)
-                .writer(itemCompose)
+                .tasklet(new NewsArchiveTasklet(news), platformTransactionManager)
                 .build();
     }
 }
