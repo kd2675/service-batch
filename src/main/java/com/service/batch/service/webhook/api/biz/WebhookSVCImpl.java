@@ -65,7 +65,8 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
 
         String input = parts.length == 2 ? parts[1] : "";
         String arguments = switch (command.get()) {
-            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_208, COMMAND_302, COMMAND_500, COMMAND_501 ->
+            case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_208, COMMAND_209,
+                 COMMAND_220, COMMAND_302, COMMAND_500, COMMAND_501 ->
                     Normalizer.normalize(input, Normalizer.Form.NFKC).replaceAll("\\s+", " ");
             default -> input;
         };
@@ -77,6 +78,15 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_200 -> this::news;
             case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.KOSPI, arguments), request);
             case COMMAND_208 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.NASDAQ, arguments), request);
+            case COMMAND_209, COMMAND_220 -> request -> {
+                String[] params = arguments.split(" ", 2);
+                boolean domestic = command.get() == WebhookEnum.COMMAND_220;
+                boolean prefix = !domestic && ("코스피".equals(params[0]) || "한국".equals(params[0])
+                        || "KOSPI".equalsIgnoreCase(params[0]) || "VKOSPI".equalsIgnoreCase(params[0]));
+                String period = prefix ? (params.length == 2 ? params[1] : "") : arguments;
+                var index = domestic || prefix ? MarketIndex.VKOSPI : MarketIndex.VIX;
+                mattermostUtil.sendWebhookChannel(indexReport.render(index, period), request);
+            };
             case COMMAND_202 -> request -> mattermostUtil.sendWebhookChannel(
                     arguments.isEmpty() ? market.exchange() : market.convert(arguments), request);
             case COMMAND_203 -> request -> mattermostUtil.sendWebhookChannel(stock.render(arguments), request);

@@ -40,9 +40,13 @@ class MarketClient {
     }
 
     private JsonNode get(String url, Object... args) {
+        return fetch(JsonNode.class, url, args);
+    }
+
+    private <T> T fetch(Class<T> type, String url, Object... args) {
         if (!permits.tryAcquire()) throw new MarketCache.MissingQuote();
         try {
-            JsonNode body = client.get().uri(url, args).retrieve().body(JsonNode.class);
+            T body = client.get().uri(url, args).retrieve().body(type);
             if (body == null) throw new MarketCache.MissingQuote();
             return body;
         } finally {
@@ -69,6 +73,15 @@ class MarketClient {
     JsonNode sessions(boolean domestic) {
         var index = domestic ? MarketIndex.KOSPI : MarketIndex.NASDAQ;
         return get(indexUrl(index.symbol) + "/price?pageSize=10&page=1");
+    }
+
+    byte[] vkospiPage() {
+        return fetch(byte[].class, MarketIndex.VKOSPI.source);
+    }
+
+    JsonNode kospiTradingDays() {
+        // 31 closes for a 30-session change, plus room for publication lag.
+        return get(indexUrl(MarketIndex.KOSPI.symbol) + "/price?pageSize=40&page=1");
     }
 
     JsonNode metals() {

@@ -97,7 +97,7 @@ class WebhookCommandsTest {
     @ParameterizedTest
     @CsvSource({
             "$f,$ㄹ,$환율", "$s,$ㄴ,$주식", "$j,$ㅓ,$주식", "$i,$ㅑ,$이슈", "$r,$ㄱ,$급상승",
-            "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등",
+            "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등", "$v,$ㅍ,$공포지수", "$vk,$ㅍㅏ,$코스피공포지수",
             "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피", "$e,$ㄷ,$나스닥",
             "$m,$ㅡ,$음악", "$ms,$ㅡㄴ,$음악검색", "$mp,$ㅡㅔ,$음악재생",
             "$rsp,$ㄱ네,$가위바위보", "$lotto,$ㅣㅐㅅ새,$로또", "$c,$ㅊ,$도움말"
@@ -156,6 +156,29 @@ class WebhookCommandsTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"$공포지수,''", "$공포 5,5", "$VIX 30,30", "$v 5,5", "＄ㅍ ３０,30"})
+    void routesVixCommands(String command, String period) {
+        org.mockito.Mockito.when(indices.render(MarketIndex.VIX, period)).thenReturn("미국 공포지수");
+        assertReply(command, "미국 공포지수");
+        verifyNoInteractions(market, stock, search, flow);
+    }
+
+    @Test
+    void vixHelpListsPeriodsAndAliases() {
+        assertThat(helpReply("$도움말 vix")).contains("미국 VIX", "S&P 500", "직전 20거래일",
+                "$공포지수 5", "$공포지수 30", "`$v`", "`$ㅍ`", "`$공포`", "$공포지수 코스피");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"$공포지수 코스피,''", "$공포 코스피 5,5", "$공포지수 한국 ３０,30", "$공포지수 kospi, ''",
+            "$VKOSPI 30,30", "$vk 5,5", "$ㅍㅏ,''", "$코스피공포지수 30,30", "$코스피공포,''"})
+    void routesDomesticVolatilitySeparately(String command, String period) {
+        org.mockito.Mockito.when(indices.render(MarketIndex.VKOSPI, period)).thenReturn("코스피 공포지수");
+        assertReply(command, "코스피 공포지수");
+        verifyNoInteractions(market, stock, search, flow);
+    }
+
+    @ParameterizedTest
     @CsvSource({"$ㄱ네 3, 3", "$ㄱㄴㅔ 2, 2", "$rsp 1, 1", "$rsp 4, 4", "$rockScissorsPaper 7, 7", "$rsp 100, 100"})
     void assignsOneValidMoveToEachNumberInOrder(String text, int participants) {
         WebhookDTO request = request(text);
@@ -206,7 +229,7 @@ class WebhookCommandsTest {
                         "`$도움말`", "`$도움말 음악검색`",
                         "**출퇴근**", "`$퇴근`", "`$출근`",
                         "**뉴스**", "`$뉴스 반도체`", "`$이슈`", "`$급상승`",
-                        "**주식**", "`$코스피`", "`$나스닥`", "`$주식 삼성전자`", "`$급등`",
+                        "**주식**", "`$코스피`", "`$나스닥`", "`$공포지수`", "`$코스피공포지수`", "`$주식 삼성전자`", "`$급등`",
                         "**환율·귀금속**", "`$환율`", "`$금`",
                         "**음악**", "`$음악`", "`$음악검색 아이유 밤편지`", "`$음악재생 561`",
                         "**게임·로또**", "`$가위바위보 4`", "`$주사위`", "`$로또`")

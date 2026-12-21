@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -33,8 +34,12 @@ public class IndexReport {
     private static final DateTimeFormatter SHORT = DateTimeFormatter.ofPattern("MM/dd HH:mm").withZone(MarketText.KST.getZone());
     private final MarketClient market;
     private final RecentNewsSearch news;
+    private final VixReport vix = new VixReport(Clock.systemUTC());
+    private final VKospiReport vkospi = new VKospiReport(Clock.systemUTC());
 
     public String render(MarketIndex index, String period) {
+        if (index == MarketIndex.VIX) return vix.render(market, period);
+        if (index == MarketIndex.VKOSPI) return vkospi.render(market, period);
         if (!List.of("", "5", "30").contains(period)) {
             String command = index == KOSPI ? "$k" : "$e";
             return "사용법 `" + command + "` (종합 시황), `" + command + " 5` 또는 `" + command + " 30` (거래일 기준)";
@@ -158,7 +163,7 @@ public class IndexReport {
         return articles.isBlank() ? "검색된 기사가 없습니다." : articles;
     }
 
-    private static <T> CompletableFuture<T> fetch(String name, Supplier<T> task) {
+    static <T> CompletableFuture<T> fetch(String name, Supplier<T> task) {
         return CompletableFuture.supplyAsync(task, Thread::startVirtualThread)
                 .orTimeout(3, TimeUnit.SECONDS).exceptionally(e -> {
                     log.warn("{} 조회 실패: {}", name, e.getClass().getSimpleName());

@@ -14,8 +14,21 @@ final class IndexTrend {
     private static final String BARS = "▁▂▃▄▅▆▇█";
     private final List<Day> days = new ArrayList<>();
     private final double current;
+    private final List<Double> prior = new ArrayList<>();
 
     private record Day(LocalDate date, double price, double previous) {}
+    record Close(LocalDate date, BigDecimal price) {}
+
+    // Newest first, with consecutive sessions verified against the local trading calendar.
+    IndexTrend(List<Close> closes) {
+        current = closes.getFirst().price.doubleValue();
+        for (int i = 0; i + 1 < closes.size(); i++) {
+            var close = closes.get(i);
+            double previous = closes.get(i + 1).price.doubleValue();
+            days.add(new Day(close.date, close.price.doubleValue(), previous));
+            prior.add(previous);
+        }
+    }
 
     // Adjacent quotes are rounded independently to two decimal places.
     private static final BigDecimal ROUNDING = new BigDecimal("0.01");
@@ -28,13 +41,17 @@ final class IndexTrend {
             if (page == null || !page.isArray()) return;
             for (JsonNode row : page) {
                 try {
+                    if (index == MarketIndex.VIX && !index.symbol.equals(row.path("worldIndexSymbol").asText())) return;
                     LocalDate day = index.tradingDay(row);
+                    if (index == MarketIndex.VIX && day.getDayOfWeek().getValue() > 5) return;
                     if (last == null ? !date.equals(day) : !day.isBefore(last)) return;
                     var close = MarketText.price(row);
                     if (expectedClose != null && expectedClose.subtract(close).abs().compareTo(ROUNDING) > 0) return;
                     var previous = close.subtract(MarketText.number(row, "compareToPreviousClosePrice"));
-                    if (previous.signum() <= 0) return;
+                    if (previous.signum() <= 0 || !Double.isFinite(close.doubleValue())
+                            || !Double.isFinite(previous.doubleValue())) return;
                     days.add(new Day(day, last == null ? current : close.doubleValue(), previous.doubleValue()));
+                    if (last != null && index == MarketIndex.VIX) prior.add(close.doubleValue());
                     expectedClose = previous;
                     last = day;
                 } catch (java.time.DateTimeException | IllegalArgumentException invalid) {
@@ -43,6 +60,14 @@ final class IndexTrend {
                 }
             }
         }
+    }
+
+    boolean matchesPrevious(BigDecimal previous) {
+        return !days.isEmpty() && previous.subtract(BigDecimal.valueOf(days.getFirst().previous)).abs().compareTo(ROUNDING) <= 0;
+    }
+
+    List<Double> priorCloses(int count) {
+        return prior.size() < count ? List.of() : List.copyOf(prior.subList(0, count));
     }
 
     static String percent(double end, double start) {
