@@ -55,7 +55,7 @@ class VKospiReportTest {
     @Test
     void verifiesConsecutiveSessionsAndCachesDataAcrossPeriods() {
         setup(page());
-        assertThat(report.render(client, "")).contains("코스피 공포지수 VKOSPI 40.00", "+1.00p (+2.56%)",
+        assertThat(report.render(client, "")).contains("한국 변동성지수 VKOSPI 40.00", "+1.00p (+2.56%)",
                 "2026-12-17 종가", "2026-12-21", "2거래일 전", "직전 20거래일 평균 29.50", "코스피 200", "±11.47%")
                 .doesNotContain("장중", "뉴욕", "S&P 500", "확인 불가");
         assertThat(report.render(client, "5")).contains("상승 5일", "+14.29%");
@@ -115,7 +115,7 @@ class VKospiReportTest {
 
     @Test
     void rejectsInvalidPeriodBeforeIo() {
-        assertThat(report.render(client, "60")).contains("사용법", "$공포지수 코스피 30");
+        assertThat(report.render(client, "60")).contains("사용법", "$VKOSPI 30");
         verifyNoInteractions(client);
     }
 
@@ -124,7 +124,7 @@ class VKospiReportTest {
     void readsPublishedDailySeriesAndChecksAgainstRealSessionsWithoutPosting() {
         var news = mock(RecentNewsSearch.class);
         var indices = new IndexReport(new MarketClient(), news);
-        assertThat(indices.render(VKOSPI, "30")).contains("코스피 공포지수 VKOSPI", "종가", "직전 20거래일 평균",
+        assertThat(indices.render(VKOSPI, "30")).contains("한국 변동성지수 VKOSPI", "종가", "직전 20거래일 평균",
                 "30거래일", "코스피 200", "Macro Dashboard").doesNotContain("확인 불가", "대조 불가", "S&P 500");
         verifyNoInteractions(news);
     }

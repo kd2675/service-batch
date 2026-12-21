@@ -97,7 +97,8 @@ class WebhookCommandsTest {
     @ParameterizedTest
     @CsvSource({
             "$f,$ㄹ,$환율", "$s,$ㄴ,$주식", "$j,$ㅓ,$주식", "$i,$ㅑ,$이슈", "$r,$ㄱ,$급상승",
-            "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등", "$v,$ㅍ,$공포지수", "$vk,$ㅍㅏ,$코스피공포지수",
+            "$d,$ㅇ,$주사위", "$g,$ㅎ,$금", "$u,$ㅕ,$급등", "$v,$ㅍ,$VIX", "$vk,$ㅍㅏ,$VKOSPI",
+            "$fg,$ㄹㅎ,$미국공포탐욕지수", "$kfg,$ㅏㄹㅎ,$한국공포탐욕지수",
             "$t,$ㅅ,$퇴근", "$ut,$ㅕㅅ,$출근", "$n,$ㅜ,$뉴스", "$k,$ㅏ,$코스피", "$e,$ㄷ,$나스닥",
             "$m,$ㅡ,$음악", "$ms,$ㅡㄴ,$음악검색", "$mp,$ㅡㅔ,$음악재생",
             "$rsp,$ㄱ네,$가위바위보", "$lotto,$ㅣㅐㅅ새,$로또", "$c,$ㅊ,$도움말"
@@ -156,26 +157,31 @@ class WebhookCommandsTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"$공포지수,''", "$공포 5,5", "$VIX 30,30", "$v 5,5", "＄ㅍ ３０,30"})
-    void routesVixCommands(String command, String period) {
-        org.mockito.Mockito.when(indices.render(MarketIndex.VIX, period)).thenReturn("미국 공포지수");
-        assertReply(command, "미국 공포지수");
+    @CsvSource({
+            "$미국공포탐욕지수,US_SENTIMENT,''", "$공포지수,US_SENTIMENT,''", "$공포 5,US_SENTIMENT,5",
+            "$공포탐욕지수 미국 30,US_SENTIMENT,30", "$fg 30,US_SENTIMENT,30", "$공포 탐욕지수 5,US_SENTIMENT,5",
+            "$한국공포탐욕지수 5,KR_SENTIMENT,5", "$공포지수 코스피,KR_SENTIMENT,''", "$공포 한국 ３０,KR_SENTIMENT,30",
+            "$공포탐욕지수 국내 5,KR_SENTIMENT,5", "$코스피공포지수 30,KR_SENTIMENT,30", "$kfg,KR_SENTIMENT,''",
+            "$미국공포탐욕지수 한국,US_SENTIMENT,한국", "$한국공포탐욕지수 미국,KR_SENTIMENT,미국",
+            "$VIX 30,VIX,30", "$v 5,VIX,5", "＄ㅍ ３０,VIX,30", "$vix,VIX,''",
+            "$VKOSPI 30,VKOSPI,30", "$vk 5,VKOSPI,5", "$ㅍㅏ,VKOSPI,''", "$공포지수 vkospi,VKOSPI,''"})
+    void routesSentimentAndVolatilitySeparately(String command, MarketIndex index, String period) {
+        org.mockito.Mockito.when(indices.render(index, period)).thenReturn(index.name());
+        assertReply(command, index.name());
+        verifyNoMoreInteractions(mattermost);
+        verify(indices).render(index, period);
+        verifyNoMoreInteractions(indices);
         verifyNoInteractions(market, stock, search, flow);
     }
 
     @Test
-    void vixHelpListsPeriodsAndAliases() {
-        assertThat(helpReply("$도움말 vix")).contains("미국 VIX", "S&P 500", "직전 20거래일",
-                "$공포지수 5", "$공포지수 30", "`$v`", "`$ㅍ`", "`$공포`", "$공포지수 코스피");
-    }
-
-    @ParameterizedTest
-    @CsvSource({"$공포지수 코스피,''", "$공포 코스피 5,5", "$공포지수 한국 ３０,30", "$공포지수 kospi, ''",
-            "$VKOSPI 30,30", "$vk 5,5", "$ㅍㅏ,''", "$코스피공포지수 30,30", "$코스피공포,''"})
-    void routesDomesticVolatilitySeparately(String command, String period) {
-        org.mockito.Mockito.when(indices.render(MarketIndex.VKOSPI, period)).thenReturn("코스피 공포지수");
-        assertReply(command, "코스피 공포지수");
-        verifyNoInteractions(market, stock, search, flow);
+    void helpDistinguishesScoresFromOptionVolatility() {
+        assertThat(helpReply("$도움말 공포지수")).contains("**$미국공포탐욕지수**", "CNN", "0~100점", "$미국공포탐욕지수 30")
+                .doesNotContain("VIX");
+        assertThat(helpReply("$도움말 한국공포탐욕지수")).contains("Macro Dashboard", "$한국공포탐욕지수 5")
+                .doesNotContain("VKOSPI");
+        assertThat(helpReply("$도움말 vix")).contains("S&P 500", "$VIX 30", "`$v`", "`$ㅍ`");
+        assertThat(helpReply("$도움말 vkospi")).contains("코스피 200", "$VKOSPI 30", "`$vk`", "`$ㅍㅏ`");
     }
 
     @ParameterizedTest
@@ -229,7 +235,7 @@ class WebhookCommandsTest {
                         "`$도움말`", "`$도움말 음악검색`",
                         "**출퇴근**", "`$퇴근`", "`$출근`",
                         "**뉴스**", "`$뉴스 반도체`", "`$이슈`", "`$급상승`",
-                        "**주식**", "`$코스피`", "`$나스닥`", "`$공포지수`", "`$코스피공포지수`", "`$주식 삼성전자`", "`$급등`",
+                        "**주식**", "`$코스피`", "`$나스닥`", "`$미국공포탐욕지수`", "`$한국공포탐욕지수`", "`$VIX`", "`$VKOSPI`", "`$주식 삼성전자`", "`$급등`",
                         "**환율·귀금속**", "`$환율`", "`$금`",
                         "**음악**", "`$음악`", "`$음악검색 아이유 밤편지`", "`$음악재생 561`",
                         "**게임·로또**", "`$가위바위보 4`", "`$주사위`", "`$로또`")

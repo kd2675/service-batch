@@ -66,7 +66,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         String input = parts.length == 2 ? parts[1] : "";
         String arguments = switch (command.get()) {
             case COMMAND_201, COMMAND_202, COMMAND_203, COMMAND_207, COMMAND_208, COMMAND_209,
-                 COMMAND_220, COMMAND_302, COMMAND_500, COMMAND_501 ->
+                 COMMAND_220, COMMAND_221, COMMAND_222, COMMAND_302, COMMAND_500, COMMAND_501 ->
                     Normalizer.normalize(input, Normalizer.Form.NFKC).replaceAll("\\s+", " ");
             default -> input;
         };
@@ -78,13 +78,28 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_200 -> this::news;
             case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.KOSPI, arguments), request);
             case COMMAND_208 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.NASDAQ, arguments), request);
-            case COMMAND_209, COMMAND_220 -> request -> {
-                String[] params = arguments.split(" ", 2);
-                boolean domestic = command.get() == WebhookEnum.COMMAND_220;
-                boolean prefix = !domestic && ("코스피".equals(params[0]) || "한국".equals(params[0])
-                        || "KOSPI".equalsIgnoreCase(params[0]) || "VKOSPI".equalsIgnoreCase(params[0]));
-                String period = prefix ? (params.length == 2 ? params[1] : "") : arguments;
-                var index = domestic || prefix ? MarketIndex.VKOSPI : MarketIndex.VIX;
+            case COMMAND_209 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.VIX, arguments), request);
+            case COMMAND_220 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.VKOSPI, arguments), request);
+            case COMMAND_221, COMMAND_222 -> request -> {
+                var index = command.get() == WebhookEnum.COMMAND_222 ? MarketIndex.KR_SENTIMENT : MarketIndex.US_SENTIMENT;
+                String period = arguments;
+                // Only country-neutral aliases accept an explicit market before the period.
+                String name = Normalizer.normalize(parts[0], Normalizer.Form.NFKC);
+                if (Set.of("$공포지수", "$공포", "$공포탐욕지수", "$공포탐욕").contains(name)) {
+                    if (name.equals("$공포")) period = period.replaceFirst("^탐욕지수(?: |$)", "");
+                    String[] params = period.split(" ", 2);
+                    var selected = switch (params[0].toUpperCase(Locale.ROOT)) {
+                        case "한국", "국내", "코스피", "KOSPI" -> MarketIndex.KR_SENTIMENT;
+                        case "미국", "US" -> MarketIndex.US_SENTIMENT;
+                        case "VKOSPI" -> MarketIndex.VKOSPI;
+                        case "VIX" -> MarketIndex.VIX;
+                        default -> null;
+                    };
+                    if (selected != null) {
+                        index = selected;
+                        period = params.length == 2 ? params[1] : "";
+                    }
+                }
                 mattermostUtil.sendWebhookChannel(indexReport.render(index, period), request);
             };
             case COMMAND_202 -> request -> mattermostUtil.sendWebhookChannel(

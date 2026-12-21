@@ -31,7 +31,7 @@ final class VixReport {
 
     String render(MarketClient client, String period) {
         if (!List.of("", "5", "30").contains(period)) {
-            return "사용법 `$공포지수`, `$공포지수 5`, `$공포지수 30` (뉴욕 거래일 기준) · 국내 `$공포지수 코스피`";
+            return "사용법 `$VIX`, `$VIX 5`, `$VIX 30` (뉴욕 거래일 기준) · 국내 `$VKOSPI`";
         }
         var quote = IndexReport.fetch("VIX", () -> quotes.get(VIX.symbol,
                 () -> parse(client.index(VIX.symbol)), q -> !q.delayed(clock.instant())));
@@ -41,10 +41,10 @@ final class VixReport {
             return rows;
         }));
         var snapshot = quote.join();
-        if (snapshot == null) return "미국 공포지수 VIX 시세 확인 불가\n" + SOURCES;
+        if (snapshot == null) return "미국 변동성지수 VIX 시세 확인 불가\n" + SOURCES;
         var q = snapshot.value();
         var lines = new StringJoiner("\n");
-        lines.add(snapshot.notice() + headline("미국 공포지수 VIX", q.price, q.previous));
+        lines.add(snapshot.notice() + headline("미국 변동성지수 VIX", q.price, q.previous));
         lines.add(LOCAL.format(q.time) + " 뉴욕 · " + MarketText.KST.format(q.time) + " KST");
         lines.add(q.status() + " · " + q.delay + (q.delayed(clock.instant()) ? " · ⚠ 갱신 지연 또는 휴장" : ""));
 

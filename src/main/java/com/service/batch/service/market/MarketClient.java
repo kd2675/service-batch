@@ -75,6 +75,14 @@ class MarketClient {
         return get(indexUrl(index.symbol) + "/price?pageSize=10&page=1");
     }
 
+    byte[] fearGreed(MarketIndex index) {
+        return switch (index) {
+            case US_SENTIMENT -> fetch(byte[].class, "https://raw.githubusercontent.com/whit3rabbit/fear-greed-data/main/fear-greed.csv");
+            case KR_SENTIMENT -> fetch(byte[].class, index.source);
+            default -> throw new IllegalArgumentException("Not a sentiment index");
+        };
+    }
+
     byte[] vkospiPage() {
         return fetch(byte[].class, MarketIndex.VKOSPI.source);
     }

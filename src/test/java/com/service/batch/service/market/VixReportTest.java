@@ -47,7 +47,7 @@ class VixReportTest {
     @Test
     void comparesOnlyPriorClosesAndReusesBothRequestsAcrossPeriods() {
         setup();
-        assertThat(report.render(client, "")).contains("미국 공포지수 VIX 40.00", "+1.00p (+2.56%)",
+        assertThat(report.render(client, "")).contains("미국 변동성지수 VIX 40.00", "+1.00p (+2.56%)",
                 "2026-12-18 16:15 뉴욕", "2026-12-19 06:15 KST", "장 마감 · 15분 지연",
                 "직전 20거래일 평균 29.50", "평균 대비 +35.59%", "20.00 ~ 39.00 · 최고치 초과", "5거래일 12/14",
                 "±11.47%", "1표준편차", "네이버 증권", "Cboe").doesNotContain("갱신 지연", "확인 불가");
@@ -131,7 +131,7 @@ class VixReportTest {
     @ParameterizedTest
     @ValueSource(strings = {"1", "5 30", "60", "코스피"})
     void rejectsInvalidPeriodBeforeCallingProvider(String period) {
-        assertThat(report.render(client, period)).contains("사용법", "$공포지수 5", "$공포지수 30");
+        assertThat(report.render(client, period)).contains("사용법", "$VIX 5", "$VIX 30");
         verifyNoInteractions(client);
     }
 
@@ -140,7 +140,7 @@ class VixReportTest {
     void readsVixWithoutPosting() {
         var news = mock(RecentNewsSearch.class);
         var indices = new IndexReport(new MarketClient(), news);
-        assertThat(indices.render(VIX, "30")).contains("미국 공포지수 VIX", "뉴욕", "KST", "평균 대비",
+        assertThat(indices.render(VIX, "30")).contains("미국 변동성지수 VIX", "뉴욕", "KST", "평균 대비",
                 "30거래일", "상승", "S&P 500").doesNotContain("확인 불가");
         verifyNoInteractions(news);
     }

@@ -34,10 +34,14 @@ public class IndexReport {
     private static final DateTimeFormatter SHORT = DateTimeFormatter.ofPattern("MM/dd HH:mm").withZone(MarketText.KST.getZone());
     private final MarketClient market;
     private final RecentNewsSearch news;
+    private final FearGreedReport sentiment = new FearGreedReport(Clock.systemUTC());
     private final VixReport vix = new VixReport(Clock.systemUTC());
     private final VKospiReport vkospi = new VKospiReport(Clock.systemUTC());
 
     public String render(MarketIndex index, String period) {
+        if (index == MarketIndex.US_SENTIMENT || index == MarketIndex.KR_SENTIMENT) {
+            return sentiment.render(market, index, period);
+        }
         if (index == MarketIndex.VIX) return vix.render(market, period);
         if (index == MarketIndex.VKOSPI) return vkospi.render(market, period);
         if (!List.of("", "5", "30").contains(period)) {
