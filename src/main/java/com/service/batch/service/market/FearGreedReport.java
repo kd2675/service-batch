@@ -5,7 +5,9 @@ import com.service.batch.service.ReportCache;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -16,18 +18,40 @@ import java.util.StringJoiner;
 import static com.service.batch.service.market.MarketIndex.US_SENTIMENT;
 
 final class FearGreedReport {
-    private record Point(LocalDate date, double score) {
+    record Point(LocalDate date, double score, boolean unverified) {
+        Point(LocalDate date, double score) { this(date, score, false); }
         String day() { return date.format(DAY); }
     }
-    private record Series(List<Point> points, String rating) {}
+    enum Origin {
+        CNN("[CNN](https://www.cnn.com/markets/fear-and-greed) · [일별 자료](" + US_SENTIMENT.source + ")",
+                "미국 주가 흐름, 옵션 거래, 안전자산 수요 등 7개 지표로 투자 심리를 측정합니다."),
+        APPNALY("[Appnaly · 코스피](" + MarketIndex.KR_SENTIMENT.source + ")",
+                "코스피 상대강도와 모멘텀(각 25%), 추세(20%), 고점 대비 낙폭과 변동성(각 15%)을 반영합니다."),
+        DAILY("[한국 공포탐욕지수](https://www.koreafeargreed.com/)",
+                "코스피 모멘텀, 시장 폭, 신용 위험, 변동성 등 7개 지표를 반영합니다.");
+
+        final String link;
+        final String explanation;
+
+        Origin(String link, String explanation) {
+            this.link = link;
+            this.explanation = explanation;
+        }
+    }
+    record Series(List<Point> points, String rating, Origin origin, String basis, Instant estimate) {
+        Series { points = List.copyOf(points); }
+        LocalDate latestDate() { return points.getFirst().date(); }
+    }
     private static final String WIDTHS = " ▏▎▍▌▋▊▉";
     private static final String HEIGHTS = " ▁▂▃▄▅▆▇█";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("MM/dd");
-    private final ReportCache<Series> cache = new ReportCache<>(2, Duration.ofMinutes(15));
+    private final ReportCache<Series> cache = new ReportCache<>(1, Duration.ofMinutes(15));
     private final Clock clock;
+    private final KoreanSentiment korea;
 
     FearGreedReport(Clock clock) {
         this.clock = clock;
+        this.korea = new KoreanSentiment(clock);
     }
 
     String render(MarketClient client, MarketIndex index, String period) {
@@ -35,27 +59,34 @@ final class FearGreedReport {
             String command = "$" + index.keyword;
             return "사용법 `" + command + "`, `" + command + " 5`, `" + command + " 30`";
         }
-        var data = IndexReport.fetch(index.label, () -> cache.get(index.symbol, () -> {
-            byte[] body = client.fearGreed(index);
-            Series series = index == US_SENTIMENT ? american(body) : korean(body);
-            if (!recent(index, series)) throw new MarketCache.MissingQuote();
-            return series;
-        })).join();
-        String source = index == US_SENTIMENT
-                ? "[CNN](https://www.cnn.com/markets/fear-and-greed) · [일별 자료](" + index.source + ")"
-                : "[Macro Dashboard · 한국판 자체 산출](" + index.source + ")";
+        var data = IndexReport.fetch(index.label, () -> {
+            if (index == MarketIndex.KR_SENTIMENT) return korea.load(client);
+            return cache.get(index.symbol, () -> {
+                var series = american(client.fearGreed(index));
+                if (!recent(index, series)) throw new MarketCache.MissingQuote();
+                return series;
+            });
+        }).join();
         if (data == null || !recent(index, data)) {
-            return index.label + " 최근 7일 이내 자료 확인 불가\n" + source;
+            String sources = index == US_SENTIMENT ? Origin.CNN.link : Origin.APPNALY.link + " · " + Origin.DAILY.link;
+            return index.label + " 최근 7일 이내 자료 확인 불가\n" + sources;
         }
 
         var points = data.points();
         var latest = points.getFirst();
         var lines = new StringJoiner("\n");
         lines.add(format("**%s · %.1f/100 · %s**", index.label, latest.score(), data.rating()));
-        lines.add(latest.date() + (index == US_SENTIMENT ? " 뉴욕" : " 한국") + " 기준 · 일별 자료");
-        var expected = LocalDate.now(clock.withZone(index.zone)).minusDays(1);
+        lines.add(latest.date() + " " + data.basis());
+        if (index == MarketIndex.KR_SENTIMENT) lines.add("출처 · " + data.origin().link);
+        if (data.origin() == Origin.DAILY) {
+            lines.add("※ 대체 자료입니다. 전체 기간에 Appnaly와 다른 산식을 사용합니다.");
+        }
+        var now = LocalDateTime.now(clock.withZone(index.zone));
+        var expected = index == US_SENTIMENT ? now.toLocalDate().minusDays(1) : KoreanSentiment.expectedClose(now);
         while (expected.getDayOfWeek().getValue() > 5) expected = expected.minusDays(1);
-        if (latest.date().isBefore(expected)) lines.add("⚠ 직전 평일보다 오래된 자료입니다. 휴장 또는 발표 지연 가능성이 있습니다.");
+        if (latest.date().isBefore(expected)) {
+            lines.add("⚠ " + expected + " 기준 자료가 없습니다. 휴장 또는 발표 지연 가능성이 있습니다.");
+        }
         if (points.size() > 1) {
             var prior = points.get(1);
             double move = delta(latest, prior);
@@ -70,11 +101,11 @@ final class FearGreedReport {
             lines.add("").add("최근 " + count + "회 추이 확인 불가 · 확보한 자료 " + window.size() + "회");
         }
         if (window.size() > 1) lines.add("").add(trend(window));
+        if (window.stream().anyMatch(Point::unverified)) lines.add("※ 출처에서 아직 검증 중인 기록이 포함돼 있습니다.");
         lines.add("").add("**읽는 법** · 0은 극단적 공포, 50은 중립, 100은 극단적 탐욕입니다.");
-        lines.add(index == US_SENTIMENT
-                ? "미국 주가 흐름, 옵션 거래, 안전자산 수요 등 7개 지표로 투자 심리를 측정합니다."
-                : "코스피 흐름, 신용융자, 변동성 등 국내 지표 7개를 같은 비중으로 반영합니다.");
-        return lines.add("점수는 주가 상승 확률을 뜻하지 않습니다.").add("").add(source).toString();
+        lines.add(data.origin().explanation).add("점수는 주가 상승 확률을 뜻하지 않습니다.");
+        if (index == US_SENTIMENT) lines.add("").add(data.origin().link);
+        return lines.toString();
     }
 
     private static String trend(List<Point> window) {
@@ -158,15 +189,16 @@ final class FearGreedReport {
 
     private boolean recent(MarketIndex index, Series data) {
         var today = LocalDate.now(clock.withZone(index.zone));
-        var date = data.points().getFirst().date();
+        var date = data.latestDate();
         return !date.isAfter(today) && !date.isBefore(today.minusDays(7));
     }
 
-    private static void append(List<Point> points, String date, double score) {
-        var day = LocalDate.parse(date);
+    static void append(List<Point> points, Point point) {
+        var day = point.date();
+        double score = point.score();
         if (day.getDayOfWeek().getValue() > 5 || (!points.isEmpty() && !day.isBefore(points.getLast().date()))
                 || !Double.isFinite(score) || score < 0 || score > 100) throw new MarketCache.MissingQuote();
-        points.add(new Point(day, score));
+        points.add(point);
     }
 
     private static Series american(byte[] body) {
@@ -177,7 +209,7 @@ final class FearGreedReport {
         for (int i = rows.size() - 1; i > 0 && points.size() < 30; i--) {
             var fields = rows.get(i).split(",", -1);
             if (fields.length != 3) throw new MarketCache.MissingQuote();
-            append(points, fields[0], Double.parseDouble(fields[1]));
+            append(points, new Point(LocalDate.parse(fields[0]), Double.parseDouble(fields[1])));
             if (rating == null) rating = switch (fields[2]) {
                 case "extreme fear" -> "극단적 공포";
                 case "fear" -> "공포";
@@ -187,27 +219,6 @@ final class FearGreedReport {
                 default -> throw new MarketCache.MissingQuote();
             };
         }
-        return new Series(List.copyOf(points), rating);
-    }
-
-    private static Series korean(byte[] body) {
-        var chart = MacroChart.daily(body, "fg", "공포탐욕지수", "한국판 공포탐욕지수");
-        var points = new ArrayList<Point>();
-        for (int i = chart.dates().size() - 1; i >= 0 && points.size() < 30; i--) {
-            var score = chart.values().get(i);
-            if (!score.isNumber()) throw new MarketCache.MissingQuote();
-            append(points, chart.dates().get(i).asText(), score.doubleValue());
-        }
-        var now = chart.document().selectFirst(".ix-kpi:has(span:matchesOwn(^지금$))");
-        if (now == null) throw new MarketCache.MissingQuote();
-        var value = now.select("b").text().split(" · ", 2);
-        var latest = points.getFirst();
-        if (value.length != 2 || !value[0].matches("[0-9]{1,3}")
-                || Math.abs(Integer.parseInt(value[0]) - latest.score()) > 0.5
-                || !now.select("small").text().equals(latest.date().toString().replace('-', '.'))
-                || !List.of("극단적 공포", "공포", "중립", "탐욕", "극단적 탐욕").contains(value[1])) {
-            throw new MarketCache.MissingQuote();
-        }
-        return new Series(List.copyOf(points), value[1]);
+        return new Series(points, rating, Origin.CNN, "뉴욕 기준 · 일별 자료", null);
     }
 }

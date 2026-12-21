@@ -29,12 +29,13 @@ class FearGreedReportTest {
             2026-12-18,100,extreme greed
             """;
     private static final String KR = """
-            <div class="ix-kpi"><span>지금</span><b>0 · 극단적 공포</b><small>2026.12.18</small></div>
-            <section id="fg" data-name="공포탐욕지수" data-asof="2026-12-18"></section>
-            <script type="application/json" id="mcData">
-            {"fg":{"freq":"d","labels":["2026-12-17","2026-12-18"],
-            "datasets":[{"label":"한국판 공포탐욕지수","data":[50,0]}]}}
-            </script>
+            <section><svg aria-label="0 / 100 — 극도의 공포"></svg>
+            <span>기준일: 2026-12-18</span><h1>코스피 공포탐욕지수</h1>
+            <div>전 거래일</div><div>50</div></section>
+            <h2>코스피 · 심리 변화</h2><p>2026-12-18 · 종가 확정 · 12. 18. 16:30 KST</p>
+            <table><thead><tr><th>날짜</th><th>공포점수</th><th>구간</th><th>전일 대비</th></tr></thead>
+            <tbody><tr><td>2026-12-18</td><td>0</td><td>극도의 공포</td><td>-50 pt</td></tr>
+            <tr><td>2026-12-17</td><td>50</td><td>중립</td><td>—</td></tr></tbody></table>
             """;
 
     @Test
@@ -44,8 +45,8 @@ class FearGreedReportTest {
         assertThat(report.render(client, US_SENTIMENT, "")).contains("100.0/100 · 극단적 탐욕", "2026-12-18 뉴욕",
                 "+25.0점", "최근 5회", "평균 50.0", "최저 0.0", "최고 100.0", "CNN").doesNotContain("%", "VIX");
         assertThat(report.render(client, US_SENTIMENT, "30")).contains("30회 추이 확인 불가");
-        assertThat(report.render(client, KR_SENTIMENT, "5")).contains("0.0/100 · 극단적 공포", "-50.0점",
-                "2026-12-18 한국", "Macro Dashboard").doesNotContain("CNN", "VKOSPI");
+        assertThat(report.render(client, KR_SENTIMENT, "5")).contains("0.0/100 · 극도의 공포", "-50.0점",
+                "2026-12-18 16:30 KST", "Appnaly", "종가 확정").doesNotContain("CNN", "VKOSPI");
         verify(client).fearGreed(US_SENTIMENT);
         verify(client).fearGreed(KR_SENTIMENT);
         verifyNoMoreInteractions(client);
@@ -96,22 +97,20 @@ class FearGreedReportTest {
     }
 
     @Test
-    void hidesChangesTooSmallToShowAndUsesOnlyAvailableDays() {
-        when(client.fearGreed(KR_SENTIMENT)).thenReturn(KR.replace("50,0", "0.04,0").getBytes(StandardCharsets.UTF_8));
+    void showsFlatSeriesAndUsesOnlyAvailableDays() {
+        when(client.fearGreed(KR_SENTIMENT)).thenReturn(KR.replace(">50<", ">0<").replace(">중립<", ">극도의 공포<").getBytes(StandardCharsets.UTF_8));
         String text = report.render(client, KR_SENTIMENT, "30");
-        assertThat(text).contains("확보한 자료 2회", "최근 2회", "변동 없음", "같은 수준", "국내 지표 7개")
+        assertThat(text).contains("확보한 자료 2회", "최근 2회", "변동 없음", "같은 수준", "고점 대비 낙폭", "기간 내내 0.0점")
                 .doesNotContain("-0.0점", "+0.0점", "위축");
         assertThat(chart(text)).hasSize(2);
     }
 
     @Test
-    void flatSeriesAndRoundedSubtractionMatchTheDisplayedNumbers() {
+    void roundedSubtractionMatchesTheDisplayedNumbers() {
         String header = "Date,Fear Greed,Rating\n";
         when(client.fearGreed(US_SENTIMENT)).thenReturn((header +
                 "2026-12-17,25.76,fear\n2026-12-18,40.43,fear").getBytes(StandardCharsets.UTF_8));
-        when(client.fearGreed(KR_SENTIMENT)).thenReturn(KR.replace("50,0", "0,0").getBytes(StandardCharsets.UTF_8));
         assertThat(report.render(client, US_SENTIMENT, "5")).contains("25.8점 → 12/18 40.4점", "+14.6점", "개선됐지만");
-        assertThat(report.render(client, KR_SENTIMENT, "5")).contains("기간 내내 0.0점").doesNotContain("최저", "최고");
     }
 
     @ParameterizedTest
@@ -125,7 +124,8 @@ class FearGreedReportTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"2026.12.18", "한국판 공포탐욕지수", "data-asof", "극단적 공포", "50,0"})
+    @ValueSource(strings = {"2026-12-18", "코스피 공포탐욕지수", "종가 확정", "극도의 공포",
+            "공포점수", "기준일", "0 / 100", ">50</div>", "2026-12-17"})
     void rejectsMismatchedDomesticSource(String field) {
         when(client.fearGreed(KR_SENTIMENT)).thenReturn(KR.replace(field, "wrong").getBytes(StandardCharsets.UTF_8));
         assertThat(report.render(client, KR_SENTIMENT, "")).contains("확인 불가").doesNotContain("/100");
@@ -149,6 +149,7 @@ class FearGreedReportTest {
                 System.out.println(result);
                 assertThat(result).contains(index.label, "/100", "최근 " + period + "회", "평균")
                         .doesNotContain("확인 불가");
+                if (index == KR_SENTIMENT) assertThat(result).contains("Appnaly · 코스피");
                 assertThat(result).containsOnlyOnce("\n\n```\n").doesNotContain("![", "file_ids");
             }
         }

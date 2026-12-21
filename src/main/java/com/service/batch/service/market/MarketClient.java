@@ -83,6 +83,10 @@ class MarketClient {
         };
     }
 
+    byte[] koreaFearGreedDaily() {
+        return fetch(byte[].class, "https://www.koreafeargreed.com/rss.xml");
+    }
+
     byte[] vkospiPage() {
         return fetch(byte[].class, MarketIndex.VKOSPI.source);
     }

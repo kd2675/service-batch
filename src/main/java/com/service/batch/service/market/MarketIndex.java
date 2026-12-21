@@ -10,7 +10,7 @@ public enum MarketIndex {
     KOSPI("KOSPI", "코스피", "코스피", "Asia/Seoul", "domestic/index/KOSPI/total"),
     NASDAQ(".IXIC", "나스닥 종합", "나스닥", "America/New_York", "worldstock/index/.IXIC"),
     US_SENTIMENT("FG", "미국 공포·탐욕지수", "미국공포탐욕지수", "America/New_York", "https://github.com/whit3rabbit/fear-greed-data"),
-    KR_SENTIMENT("KFG", "한국 공포·탐욕지수", "한국공포탐욕지수", "Asia/Seoul", "https://macrodashboard.net/indicators/fear-greed-index"),
+    KR_SENTIMENT("KFG", "한국 공포·탐욕지수", "한국공포탐욕지수", "Asia/Seoul", "https://appnaly.com/market/kospi"),
     VIX(".VIX", "미국 변동성지수", "VIX", "America/New_York", "worldstock/index/.VIX"),
     VKOSPI("VKOSPI", "한국 변동성지수", "VKOSPI", "Asia/Seoul", "https://macrodashboard.net/indicators/vkospi");
 

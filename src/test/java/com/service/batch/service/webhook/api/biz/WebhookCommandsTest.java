@@ -178,7 +178,7 @@ class WebhookCommandsTest {
     void helpDistinguishesScoresFromOptionVolatility() {
         assertThat(helpReply("$도움말 공포지수")).contains("**$미국공포탐욕지수**", "CNN", "0~100점", "$미국공포탐욕지수 30")
                 .doesNotContain("VIX");
-        assertThat(helpReply("$도움말 한국공포탐욕지수")).contains("Macro Dashboard", "$한국공포탐욕지수 5")
+        assertThat(helpReply("$도움말 한국공포탐욕지수")).contains("Appnaly", "장중 추정", "$한국공포탐욕지수 5")
                 .doesNotContain("VKOSPI");
         assertThat(helpReply("$도움말 vix")).contains("S&P 500", "$VIX 30", "`$v`", "`$ㅍ`");
         assertThat(helpReply("$도움말 vkospi")).contains("코스피 200", "$VKOSPI 30", "`$vk`", "`$ㅍㅏ`");
