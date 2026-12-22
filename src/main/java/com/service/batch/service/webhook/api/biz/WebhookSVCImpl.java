@@ -76,6 +76,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_100 -> this::time;
             case COMMAND_101 -> this::uptime;
             case COMMAND_200 -> this::news;
+            case COMMAND_223 -> request -> news(request, true);
             case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.KOSPI, arguments), request);
             case COMMAND_208 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.NASDAQ, arguments), request);
             case COMMAND_209 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.VIX, arguments), request);
@@ -152,27 +153,48 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     @Transactional(readOnly = true)
     @Override
     public void news(WebhookDTO webhookDTO) {
+        news(webhookDTO, false);
+    }
+
+    private void news(WebhookDTO webhookDTO, boolean luxir) {
+        String command = luxir ? "$뉴스2" : "$n";
         RecentNewsQuery query;
         try {
             query = RecentNewsQuery.parse(webhookDTO.getText());
         } catch (IllegalArgumentException e) {
-            mattermostUtil.sendWebhookChannel("사용법 `$n 검색어 또는 문장`, 페이지 지정은 `$n \"검색어\" 0 5`"
+            mattermostUtil.sendWebhookChannel("사용법 `" + command + " 검색어 또는 문장`, 페이지 지정은 `" + command + " \"검색어\" 0 5`"
                     + " (상위 " + RecentNewsQuery.MAX_WINDOW + "건, 페이지당 1~10건)", webhookDTO);
             return;
         }
 
         List<NewsEntity> newsEntities;
+        String header = "";
         try {
-            newsEntities = recentNewsSearch.search(query);
+            if (luxir) {
+                var result = recentNewsSearch.luxir(query);
+                String mode = switch (result.mode()) {
+                    case "hybrid" -> "키워드 + 의미 검색";
+                    case "bm25_fallback" -> "의미 검색을 사용할 수 없어 키워드만 사용";
+                    default -> "키워드 검색";
+                };
+                header = "**뉴스2 · Luxir** · " + mode + (result.syncing() ? " · 동기화 중 (일부 결과)" : "") + "\n\n";
+                newsEntities = result.articles();
+            } else {
+                newsEntities = recentNewsSearch.search(query);
+            }
         } catch (RestClientException e) {
-            log.warn("News search API unavailable: {}", e.getClass().getSimpleName());
+            log.warn("News search API unavailable for {}: {}", command, e.getClass().getSimpleName());
+            if (luxir) {
+                mattermostUtil.sendWebhookChannel("뉴스2(Luxir)를 현재 사용할 수 없습니다. 기존 검색은 `$뉴스 검색어`로 이용해 주세요.", webhookDTO);
+                return;
+            }
             mattermostUtil.sendWebhookChannel("뉴스 검색에 일시적으로 문제가 있습니다. 잠시 후 다시 시도해 주세요.", webhookDTO);
             return;
         }
         if (!newsEntities.isEmpty()) {
-            mattermostUtil.sendWebhookChannel(MattermostFeeds.news(newsEntities), webhookDTO);
+            mattermostUtil.sendWebhookChannel(header + MattermostFeeds.news(newsEntities), webhookDTO);
         } else {
-            mattermostUtil.sendWebhookChannel("검색된 기사가 없습니다.", webhookDTO);
+            mattermostUtil.sendWebhookChannel(header + "검색된 기사가 없습니다.", webhookDTO);
         }
     }
 

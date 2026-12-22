@@ -52,6 +52,33 @@ class RecentNewsSearchClientTest {
     }
 
     @Test
+    void comparisonUsesTheDedicatedEndpointAndDecodesArticleMetadata() throws Exception {
+        HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        api.createContext("/api/news/search2", request -> {
+            try (request) {
+                request.getRequestBody().readAllBytes();
+                byte[] payload = """
+                        {"mode":"hybrid","syncing":false,"articles":[{"id":7,"title":"한국 뉴스",
+                        "link":"https://example.org","pubDate":"2026-12-03T10:15:00"}]}
+                        """.getBytes(StandardCharsets.UTF_8);
+                request.getResponseHeaders().set("Content-Type", "application/json");
+                request.sendResponseHeaders(200, payload.length);
+                request.getResponseBody().write(payload);
+            }
+        });
+        api.start();
+        try {
+            var search = new RecentNewsSearch(true, "http://127.0.0.1:" + api.getAddress().getPort(), 2000);
+            var response = search.luxir(RecentNewsQuery.parse("$뉴스2 한국 뉴스"));
+            assertThat(response.mode()).isEqualTo("hybrid");
+            assertThat(response.syncing()).isFalse();
+            assertThat(response.articles().getFirst().getTitle()).isEqualTo("한국 뉴스");
+        } finally {
+            api.stop(0);
+        }
+    }
+
+    @Test
     void reportsUnavailableWhenNewsSearchIsDisabled() {
         RecentNewsSearch search = new RecentNewsSearch(false, "http://127.0.0.1:1", 14_000);
 

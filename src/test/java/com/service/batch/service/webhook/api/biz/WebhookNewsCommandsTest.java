@@ -27,6 +27,7 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class WebhookNewsCommandsTest {
@@ -55,7 +56,7 @@ class WebhookNewsCommandsTest {
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel(help.capture(), eq(request));
-        assertThat(help.getValue()).contains("`$뉴스 반도체`").doesNotContain("$subscribeNews", "$scn");
+        assertThat(help.getValue()).contains("`$뉴스 반도체`", "`$뉴스2 반도체`").doesNotContain("$subscribeNews", "$scn");
     }
 
     @ParameterizedTest
@@ -69,6 +70,57 @@ class WebhookNewsCommandsTest {
 
         verify(search).search(query);
         verify(mattermost).sendWebhookChannel("검색된 기사가 없습니다.", request);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$뉴스2", "$news2", "$n2", "$ㅜ2"})
+    void comparisonUsesOnlyLuxirAndShowsModeAndSyncStatus(String command) {
+        WebhookDTO request = request(command + " 삼성전자,HBM4 1 5");
+        var query = RecentNewsQuery.parse(request.getText());
+        when(search.luxir(query)).thenReturn(new RecentNewsSearch.Comparison("bm25", true, List.of()));
+        webhook.cmdCall(request);
+        verify(search).luxir(query);
+        verifyNoMoreInteractions(search);
+        var reply = ArgumentCaptor.forClass(String.class);
+        verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
+        assertThat(reply.getValue()).contains("Luxir", "키워드 검색", "동기화 중", "기사가 없습니다");
+    }
+
+    @Test
+    void comparisonKeepsTheArticleTableAndShowsTheActualEngine() {
+        WebhookDTO request = request("$뉴스2 반도체 수출");
+        var articles = List.of(NewsEntity.builder().title("반도체 수출 증가").link("https://news.test/7")
+                .pubDate(LocalDateTime.of(2026, 12, 22, 12, 0)).build());
+        when(search.luxir(RecentNewsQuery.parse(request.getText())))
+                .thenReturn(new RecentNewsSearch.Comparison("hybrid", false, articles));
+        webhook.cmdCall(request);
+        var reply = ArgumentCaptor.forClass(String.class);
+        verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
+        assertThat(reply.getValue()).contains("뉴스2 · Luxir", "키워드 + 의미 검색",
+                "[반도체 수출 증가](https://news.test/7)").doesNotContain("동기화 중");
+    }
+
+    @Test
+    void comparisonNeverSubstitutesOpenSearchResultsOnFailure() {
+        WebhookDTO request = request("$뉴스2 반도체");
+        var query = RecentNewsQuery.parse(request.getText());
+        when(search.luxir(query)).thenThrow(new RestClientException("503"));
+        webhook.cmdCall(request);
+        verify(search).luxir(query);
+        verifyNoMoreInteractions(search);
+        var reply = ArgumentCaptor.forClass(String.class);
+        verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
+        assertThat(reply.getValue()).contains("Luxir", "$뉴스 검색어");
+    }
+
+    @Test
+    void comparisonUsageKeepsItsOwnName() {
+        WebhookDTO request = request("$뉴스2");
+        webhook.cmdCall(request);
+        verifyNoInteractions(search);
+        var reply = ArgumentCaptor.forClass(String.class);
+        verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
+        assertThat(reply.getValue()).contains("$뉴스2 검색어", "페이지");
     }
 
     @Test

@@ -39,6 +39,21 @@ public class RecentNewsSearch {
         return search(client, request);
     }
 
+    public record Comparison(String mode, boolean syncing, List<NewsEntity> articles) {}
+    private record LuxirResponse(String mode, boolean syncing, Result[] articles) {}
+
+    public Comparison luxir(RecentNewsQuery request) {
+        if (!enabled) {
+            throw new RestClientException("News search API is disabled");
+        }
+        LuxirResponse response = client.post().uri("/api/news/search2").body(request)
+                .retrieve().body(LuxirResponse.class);
+        if (response == null || response.articles() == null || response.mode() == null) {
+            throw new RestClientException("Incomplete Luxir response");
+        }
+        return new Comparison(response.mode(), response.syncing(), articles(response.articles()));
+    }
+
     public List<NewsEntity> marketHeadlines(RecentNewsQuery request) {
         return search(marketClient, request);
     }
@@ -52,6 +67,10 @@ public class RecentNewsSearch {
         if (results == null) {
             throw new RestClientException("Empty response from news search");
         }
+        return articles(results);
+    }
+
+    private List<NewsEntity> articles(Result[] results) {
         return Arrays.stream(results).map(r -> NewsEntity.builder().id(r.id())
                 .title(r.title()).link(r.link()).pubDate(r.pubDate()).build()).toList();
     }
