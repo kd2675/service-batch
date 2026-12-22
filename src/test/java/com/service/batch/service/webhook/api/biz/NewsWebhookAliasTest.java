@@ -26,16 +26,16 @@ class NewsWebhookAliasTest {
     private WebhookSVCImpl webhook;
 
     @ParameterizedTest
-    @ValueSource(strings = {"$news", "$n", "$ㅜ"})
+    @ValueSource(strings = {"$뉴스", "$news", "$n", "$ㅜ"})
     void acceptsAllNewsCommandsWithoutChangingTheSearchText(String command) {
         WebhookDTO request = new WebhookDTO();
         request.setText(command + " 담양 기본소득");
         RecentNewsQuery query = new RecentNewsQuery("담양 기본소득", List.of(), 0, 5);
-        when(search.search(query)).thenReturn(List.of());
+        when(search.luxir(query)).thenReturn(new RecentNewsSearch.LuxirPage("hybrid", false, List.of()));
 
         webhook.cmdCall(request);
 
-        verify(search).search(query);
-        verify(mattermost).sendWebhookChannel("검색된 기사가 없습니다.", request);
+        verify(search).luxir(query);
+        verify(mattermost).sendWebhookChannel("**뉴스 · Luxir** · 키워드 + 의미 검색\n\n검색된 기사가 없습니다.", request);
     }
 }

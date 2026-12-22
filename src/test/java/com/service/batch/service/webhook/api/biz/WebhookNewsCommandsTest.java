@@ -56,28 +56,27 @@ class WebhookNewsCommandsTest {
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel(help.capture(), eq(request));
-        assertThat(help.getValue()).contains("`$뉴스 반도체`", "`$뉴스2 반도체`").doesNotContain("$subscribeNews", "$scn");
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"$news", "$n"})
-    void newsSearchStillAcceptsBothCommandNames(String command) {
-        WebhookDTO request = request(command + " AI 칩 수출 규제");
-        RecentNewsQuery query = RecentNewsQuery.parse(request.getText());
-        when(search.search(query)).thenReturn(List.of());
-
-        webhook.cmdCall(request);
-
-        verify(search).search(query);
-        verify(mattermost).sendWebhookChannel("검색된 기사가 없습니다.", request);
+        assertThat(help.getValue()).contains("`$뉴스 반도체` · 최근 기사 검색 · Luxir", "`$뉴스2 반도체` · 최근 기사 검색 · OpenSearch").doesNotContain("$subscribeNews", "$scn");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"$뉴스2", "$news2", "$n2", "$ㅜ2"})
-    void comparisonUsesOnlyLuxirAndShowsModeAndSyncStatus(String command) {
+    void comparisonUsesOnlyOpenSearch(String command) {
+        WebhookDTO request = request(command + " AI 칩 수출 규제");
+        RecentNewsQuery query = RecentNewsQuery.parse(request.getText());
+        when(search.openSearch(query)).thenReturn(List.of());
+        webhook.cmdCall(request);
+        verify(search).openSearch(query);
+        verifyNoMoreInteractions(search);
+        verify(mattermost).sendWebhookChannel("**뉴스2 · OpenSearch**\n\n검색된 기사가 없습니다.", request);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$뉴스", "$news", "$n", "$ㅜ"})
+    void defaultUsesOnlyLuxirAndShowsModeAndSyncStatus(String command) {
         WebhookDTO request = request(command + " 삼성전자,HBM4 1 5");
         var query = RecentNewsQuery.parse(request.getText());
-        when(search.luxir(query)).thenReturn(new RecentNewsSearch.Comparison("bm25", true, List.of()));
+        when(search.luxir(query)).thenReturn(new RecentNewsSearch.LuxirPage("bm25", true, List.of()));
         webhook.cmdCall(request);
         verify(search).luxir(query);
         verifyNoMoreInteractions(search);
@@ -87,22 +86,22 @@ class WebhookNewsCommandsTest {
     }
 
     @Test
-    void comparisonKeepsTheArticleTableAndShowsTheActualEngine() {
-        WebhookDTO request = request("$뉴스2 반도체 수출");
+    void defaultKeepsTheArticleTableAndShowsTheActualEngine() {
+        WebhookDTO request = request("$뉴스 반도체 수출");
         var articles = List.of(NewsEntity.builder().title("반도체 수출 증가").link("https://news.test/7")
                 .pubDate(LocalDateTime.of(2026, 12, 22, 12, 0)).build());
         when(search.luxir(RecentNewsQuery.parse(request.getText())))
-                .thenReturn(new RecentNewsSearch.Comparison("hybrid", false, articles));
+                .thenReturn(new RecentNewsSearch.LuxirPage("hybrid", false, articles));
         webhook.cmdCall(request);
         var reply = ArgumentCaptor.forClass(String.class);
         verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
-        assertThat(reply.getValue()).contains("뉴스2 · Luxir", "키워드 + 의미 검색",
+        assertThat(reply.getValue()).contains("뉴스 · Luxir", "키워드 + 의미 검색",
                 "[반도체 수출 증가](https://news.test/7)").doesNotContain("동기화 중");
     }
 
     @Test
-    void comparisonNeverSubstitutesOpenSearchResultsOnFailure() {
-        WebhookDTO request = request("$뉴스2 반도체");
+    void defaultNeverSubstitutesOpenSearchResultsOnFailure() {
+        WebhookDTO request = request("$뉴스 반도체");
         var query = RecentNewsQuery.parse(request.getText());
         when(search.luxir(query)).thenThrow(new RestClientException("503"));
         webhook.cmdCall(request);
@@ -110,7 +109,7 @@ class WebhookNewsCommandsTest {
         verifyNoMoreInteractions(search);
         var reply = ArgumentCaptor.forClass(String.class);
         verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
-        assertThat(reply.getValue()).contains("Luxir", "$뉴스 검색어");
+        assertThat(reply.getValue()).contains("Luxir", "$뉴스2 검색어");
     }
 
     @Test
@@ -125,19 +124,19 @@ class WebhookNewsCommandsTest {
 
     @Test
     void webhookAndScheduledNewsKeepOneRowPerArticleAndIdenticalLinks() {
-        WebhookDTO request = request("$뉴스 경제");
+        WebhookDTO request = request("$뉴스2 경제");
         var date = LocalDateTime.of(2026, 12, 16, 9, 0);
         var articles = List.of(
                 NewsEntity.builder().title("첫 기사\n속보 | @all").link("https://news.test/a|b").pubDate(date).build(),
                 NewsEntity.builder().title("다음 기사").link("https://news.test/c").pubDate(date).build());
-        when(search.search(RecentNewsQuery.parse(request.getText()))).thenReturn(articles);
+        when(search.openSearch(RecentNewsQuery.parse(request.getText()))).thenReturn(articles);
 
         webhook.cmdCall(request);
 
         var reply = ArgumentCaptor.forClass(String.class);
         verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
         var batch = new MattermostWriter(null, null, null).convertNewsMattermostMessage(new Chunk<>(articles));
-        assertThat(reply.getValue()).isEqualTo(batch);
+        assertThat(reply.getValue()).isEqualTo("**뉴스2 · OpenSearch**\n\n" + batch);
         assertThat(batch.lines().toList()).hasSize(4).endsWith(
                 "| 2026-12-16 09:00:00 | [첫 기사 속보 ｜ ＠all](https://news.test/a%7Cb) |",
                 "| 2026-12-16 09:00:00 | [다음 기사](https://news.test/c) |");
@@ -145,13 +144,17 @@ class WebhookNewsCommandsTest {
 
     @Test
     void reportsAnUnavailableSearchApiInTheChannel() {
-        WebhookDTO request = request("$n 담양 기본소득");
+        WebhookDTO request = request("$n2 담양 기본소득");
         RecentNewsQuery query = RecentNewsQuery.parse(request.getText());
-        when(search.search(query)).thenThrow(new RestClientException("503"));
+        when(search.openSearch(query)).thenThrow(new RestClientException("503"));
 
         webhook.cmdCall(request);
 
-        verify(mattermost).sendWebhookChannel("뉴스 검색에 일시적으로 문제가 있습니다. 잠시 후 다시 시도해 주세요.", request);
+        verify(search).openSearch(query);
+        verifyNoMoreInteractions(search);
+        var reply = ArgumentCaptor.forClass(String.class);
+        verify(mattermost).sendWebhookChannel(reply.capture(), eq(request));
+        assertThat(reply.getValue()).contains("OpenSearch", "$뉴스 검색어");
     }
 
     @Test
@@ -163,7 +166,7 @@ class WebhookNewsCommandsTest {
 
         verifyNoInteractions(search);
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
-        assertThat(message.getValue()).contains("상위 100건");
+        assertThat(message.getValue()).contains("$뉴스 검색어", "상위 100건");
     }
 
     private static WebhookDTO request(String text) {

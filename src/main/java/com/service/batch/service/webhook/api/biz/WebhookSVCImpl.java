@@ -76,7 +76,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_100 -> this::time;
             case COMMAND_101 -> this::uptime;
             case COMMAND_200 -> this::news;
-            case COMMAND_223 -> request -> news(request, true);
+            case COMMAND_223 -> request -> news(request, WebhookEnum.COMMAND_223);
             case COMMAND_201 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.KOSPI, arguments), request);
             case COMMAND_208 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.NASDAQ, arguments), request);
             case COMMAND_209 -> request -> mattermostUtil.sendWebhookChannel(indexReport.render(MarketIndex.VIX, arguments), request);
@@ -153,11 +153,13 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     @Transactional(readOnly = true)
     @Override
     public void news(WebhookDTO webhookDTO) {
-        news(webhookDTO, false);
+        news(webhookDTO, WebhookEnum.COMMAND_200);
     }
 
-    private void news(WebhookDTO webhookDTO, boolean luxir) {
-        String command = luxir ? "$뉴스2" : "$n";
+    private void news(WebhookDTO webhookDTO, WebhookEnum route) {
+        String command = route.getKoreanName();
+        boolean luxir = route == WebhookEnum.COMMAND_200;
+        String engine = luxir ? "Luxir" : "OpenSearch";
         RecentNewsQuery query;
         try {
             query = RecentNewsQuery.parse(webhookDTO.getText());
@@ -168,7 +170,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
         }
 
         List<NewsEntity> newsEntities;
-        String header = "";
+        String header = "**" + command.substring(1) + " · " + engine + "**";
         try {
             if (luxir) {
                 var result = recentNewsSearch.luxir(query);
@@ -177,25 +179,20 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
                     case "bm25_fallback" -> "의미 검색을 사용할 수 없어 키워드만 사용";
                     default -> "키워드 검색";
                 };
-                header = "**뉴스2 · Luxir** · " + mode + (result.syncing() ? " · 동기화 중 (일부 결과)" : "") + "\n\n";
+                header += " · " + mode + (result.syncing() ? " · 동기화 중 (일부 결과)" : "");
                 newsEntities = result.articles();
             } else {
-                newsEntities = recentNewsSearch.search(query);
+                newsEntities = recentNewsSearch.openSearch(query);
             }
         } catch (RestClientException e) {
             log.warn("News search API unavailable for {}: {}", command, e.getClass().getSimpleName());
-            if (luxir) {
-                mattermostUtil.sendWebhookChannel("뉴스2(Luxir)를 현재 사용할 수 없습니다. 기존 검색은 `$뉴스 검색어`로 이용해 주세요.", webhookDTO);
-                return;
-            }
-            mattermostUtil.sendWebhookChannel("뉴스 검색에 일시적으로 문제가 있습니다. 잠시 후 다시 시도해 주세요.", webhookDTO);
+            String alternative = (luxir ? WebhookEnum.COMMAND_223 : WebhookEnum.COMMAND_200).getKoreanName();
+            mattermostUtil.sendWebhookChannel(engine + " 검색을 현재 사용할 수 없습니다. 다른 엔진으로 검색하려면 `"
+                    + alternative + " 검색어`를 입력해 주세요.", webhookDTO);
             return;
         }
-        if (!newsEntities.isEmpty()) {
-            mattermostUtil.sendWebhookChannel(header + MattermostFeeds.news(newsEntities), webhookDTO);
-        } else {
-            mattermostUtil.sendWebhookChannel(header + "검색된 기사가 없습니다.", webhookDTO);
-        }
+        String body = newsEntities.isEmpty() ? "검색된 기사가 없습니다." : MattermostFeeds.news(newsEntities);
+        mattermostUtil.sendWebhookChannel(header + "\n\n" + body, webhookDTO);
     }
 
     @Override

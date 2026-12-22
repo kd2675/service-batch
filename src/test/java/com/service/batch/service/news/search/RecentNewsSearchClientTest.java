@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -20,7 +21,8 @@ class RecentNewsSearchClientTest {
         api.createContext("/api/news/search", request -> {
             try (request) {
                 String body = new String(request.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                if (!body.contains("미국이 중국에") || !request.getRequestMethod().equals("POST")) {
+                if (!request.getRequestURI().getPath().equals("/api/news/search")
+                        || !body.contains("미국이 중국에") || !request.getRequestMethod().equals("POST")) {
                     request.sendResponseHeaders(503, -1);
                     return;
                 }
@@ -39,12 +41,12 @@ class RecentNewsSearchClientTest {
         try {
             RecentNewsSearch search = new RecentNewsSearch(true,
                     "http://127.0.0.1:" + api.getAddress().getPort(), 14_000);
-            assertThat(search.search(RecentNewsQuery.parse("$n 미국이 중국에 AI 칩을 못 팔게 하는 조치")))
+            assertThat(search.openSearch(RecentNewsQuery.parse("$n2 미국이 중국에 AI 칩을 못 팔게 하는 조치")))
                     .singleElement().satisfies(article -> {
                         assertThat(article.getTitle()).isEqualTo("대중 AI 반도체 수출 통제");
                         assertThat(article.getPubDate()).isEqualTo(LocalDateTime.of(2026, 12, 3, 10, 15));
                     });
-            assertThatThrownBy(() -> search.search(RecentNewsQuery.parse("$n HBM4")))
+            assertThatThrownBy(() -> search.openSearch(RecentNewsQuery.parse("$n2 HBM4")))
                     .isInstanceOf(HttpServerErrorException.ServiceUnavailable.class);
         } finally {
             api.stop(0);
@@ -52,7 +54,7 @@ class RecentNewsSearchClientTest {
     }
 
     @Test
-    void comparisonUsesTheDedicatedEndpointAndDecodesArticleMetadata() throws Exception {
+    void luxirUsesTheDedicatedEndpointAndDecodesArticleMetadata() throws Exception {
         HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         api.createContext("/api/news/search2", request -> {
             try (request) {
@@ -69,7 +71,7 @@ class RecentNewsSearchClientTest {
         api.start();
         try {
             var search = new RecentNewsSearch(true, "http://127.0.0.1:" + api.getAddress().getPort(), 2000);
-            var response = search.luxir(RecentNewsQuery.parse("$뉴스2 한국 뉴스"));
+            var response = search.luxir(RecentNewsQuery.parse("$뉴스 한국 뉴스"));
             assertThat(response.mode()).isEqualTo("hybrid");
             assertThat(response.syncing()).isFalse();
             assertThat(response.articles().getFirst().getTitle()).isEqualTo("한국 뉴스");
@@ -79,10 +81,35 @@ class RecentNewsSearchClientTest {
     }
 
     @Test
+    void marketHeadlinesStayOnOpenSearchWhenTheDefaultCommandChanges() throws Exception {
+        HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        api.createContext("/api/news/search", request -> {
+            try (request) {
+                request.getRequestBody().readAllBytes();
+                if (!request.getRequestURI().getPath().equals("/api/news/search")) {
+                    request.sendResponseHeaders(404, -1);
+                    return;
+                }
+                byte[] payload = "[]".getBytes(StandardCharsets.UTF_8);
+                request.getResponseHeaders().set("Content-Type", "application/json");
+                request.sendResponseHeaders(200, payload.length);
+                request.getResponseBody().write(payload);
+            }
+        });
+        api.start();
+        try {
+            var search = new RecentNewsSearch(true, "http://127.0.0.1:" + api.getAddress().getPort(), 2000);
+            assertThat(search.marketHeadlines(new RecentNewsQuery("코스피", List.of("코스피"), 0, 3))).isEmpty();
+        } finally {
+            api.stop(0);
+        }
+    }
+
+    @Test
     void reportsUnavailableWhenNewsSearchIsDisabled() {
         RecentNewsSearch search = new RecentNewsSearch(false, "http://127.0.0.1:1", 14_000);
 
-        assertThatThrownBy(() -> search.search(RecentNewsQuery.parse("$n HBM4")))
+        assertThatThrownBy(() -> search.openSearch(RecentNewsQuery.parse("$n2 HBM4")))
                 .isInstanceOf(RestClientException.class)
                 .hasMessage("News search API is disabled");
     }

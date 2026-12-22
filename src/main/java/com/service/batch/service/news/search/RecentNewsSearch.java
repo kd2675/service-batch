@@ -35,14 +35,14 @@ public class RecentNewsSearch {
         return RestClient.builder().baseUrl(url).requestFactory(factory).build();
     }
 
-    public List<NewsEntity> search(RecentNewsQuery request) {
-        return search(client, request);
+    public List<NewsEntity> openSearch(RecentNewsQuery request) {
+        return openSearch(client, request);
     }
 
-    public record Comparison(String mode, boolean syncing, List<NewsEntity> articles) {}
+    public record LuxirPage(String mode, boolean syncing, List<NewsEntity> articles) {}
     private record LuxirResponse(String mode, boolean syncing, Result[] articles) {}
 
-    public Comparison luxir(RecentNewsQuery request) {
+    public LuxirPage luxir(RecentNewsQuery request) {
         if (!enabled) {
             throw new RestClientException("News search API is disabled");
         }
@@ -51,14 +51,14 @@ public class RecentNewsSearch {
         if (response == null || response.articles() == null || response.mode() == null) {
             throw new RestClientException("Incomplete Luxir response");
         }
-        return new Comparison(response.mode(), response.syncing(), articles(response.articles()));
+        return new LuxirPage(response.mode(), response.syncing(), articles(response.articles()));
     }
 
     public List<NewsEntity> marketHeadlines(RecentNewsQuery request) {
-        return search(marketClient, request);
+        return openSearch(marketClient, request);
     }
 
-    private List<NewsEntity> search(RestClient client, RecentNewsQuery request) {
+    private List<NewsEntity> openSearch(RestClient client, RecentNewsQuery request) {
         if (!enabled) {
             throw new RestClientException("News search API is disabled");
         }
