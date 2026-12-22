@@ -36,17 +36,29 @@ public class RecentNewsSearch {
     }
 
     public List<NewsEntity> openSearch(RecentNewsQuery request) {
-        return openSearch(client, request);
+        requireEnabled();
+        Result[] results = client.post().uri("/api/news/search")
+                .body(request).retrieve().body(Result[].class);
+        if (results == null) {
+            throw new RestClientException("Empty response from news search");
+        }
+        return articles(results);
     }
 
     public record LuxirPage(String mode, boolean syncing, List<NewsEntity> articles) {}
     private record LuxirResponse(String mode, boolean syncing, Result[] articles) {}
 
     public LuxirPage luxir(RecentNewsQuery request) {
-        if (!enabled) {
-            throw new RestClientException("News search API is disabled");
-        }
-        LuxirResponse response = client.post().uri("/api/news/search2").body(request)
+        return luxir(client, request);
+    }
+
+    public List<NewsEntity> marketHeadlines(RecentNewsQuery request) {
+        return luxir(marketClient, request).articles();
+    }
+
+    private LuxirPage luxir(RestClient transport, RecentNewsQuery request) {
+        requireEnabled();
+        LuxirResponse response = transport.post().uri("/api/news/search2").body(request)
                 .retrieve().body(LuxirResponse.class);
         if (response == null || response.articles() == null || response.mode() == null) {
             throw new RestClientException("Incomplete Luxir response");
@@ -54,20 +66,10 @@ public class RecentNewsSearch {
         return new LuxirPage(response.mode(), response.syncing(), articles(response.articles()));
     }
 
-    public List<NewsEntity> marketHeadlines(RecentNewsQuery request) {
-        return openSearch(marketClient, request);
-    }
-
-    private List<NewsEntity> openSearch(RestClient client, RecentNewsQuery request) {
+    private void requireEnabled() {
         if (!enabled) {
             throw new RestClientException("News search API is disabled");
         }
-        Result[] results = client.post().uri("/api/news/search")
-                .body(request).retrieve().body(Result[].class);
-        if (results == null) {
-            throw new RestClientException("Empty response from news search");
-        }
-        return articles(results);
     }
 
     private List<NewsEntity> articles(Result[] results) {

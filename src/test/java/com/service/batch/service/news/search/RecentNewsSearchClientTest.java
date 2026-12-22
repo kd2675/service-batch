@@ -81,16 +81,19 @@ class RecentNewsSearchClientTest {
     }
 
     @Test
-    void marketHeadlinesStayOnOpenSearchWhenTheDefaultCommandChanges() throws Exception {
+    void marketHeadlinesUseLuxirWithExactTermsAndThreeResults() throws Exception {
         HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        api.createContext("/api/news/search", request -> {
+        api.createContext("/api/news/search2", request -> {
             try (request) {
-                request.getRequestBody().readAllBytes();
-                if (!request.getRequestURI().getPath().equals("/api/news/search")) {
-                    request.sendResponseHeaders(404, -1);
+                var query = new com.fasterxml.jackson.databind.ObjectMapper().readTree(request.getRequestBody());
+                if (!query.path("requiredTerms").path(0).asText().equals("코스피") || query.path("size").asInt() != 3) {
+                    request.sendResponseHeaders(400, -1);
                     return;
                 }
-                byte[] payload = "[]".getBytes(StandardCharsets.UTF_8);
+                byte[] payload = """
+                        {"mode":"bm25","syncing":false,"articles":[{"id":8,"title":"코스피 상승",
+                        "link":"https://example.org","pubDate":"2026-12-03T10:15:00"}]}
+                        """.getBytes(StandardCharsets.UTF_8);
                 request.getResponseHeaders().set("Content-Type", "application/json");
                 request.sendResponseHeaders(200, payload.length);
                 request.getResponseBody().write(payload);
@@ -99,7 +102,8 @@ class RecentNewsSearchClientTest {
         api.start();
         try {
             var search = new RecentNewsSearch(true, "http://127.0.0.1:" + api.getAddress().getPort(), 2000);
-            assertThat(search.marketHeadlines(new RecentNewsQuery("코스피", List.of("코스피"), 0, 3))).isEmpty();
+            assertThat(search.marketHeadlines(new RecentNewsQuery("코스피", List.of("코스피"), 0, 3)))
+                    .singleElement().satisfies(article -> assertThat(article.getTitle()).isEqualTo("코스피 상승"));
         } finally {
             api.stop(0);
         }
