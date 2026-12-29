@@ -70,17 +70,28 @@ public class HotdealNotifications {
         List<Rule> rules = pending.stream().anyMatch(Item::dm) ? rules() : List.of();
         int matches = 0;
         for (var item : pending) {
-            if (!item.dm()) continue;
-            var recipients = new java.util.HashSet<String>();
+            if (!item.dm() || rules.isEmpty()) continue;
+            var title = new HotdealKeywords.Candidate(item.deal());
+            var recipients = new LinkedHashMap<String, Hit>();
             for (var rule : rules) {
-                if (!HotdealQuery.matches(item.deal(), rule.terms()) || !recipients.add(rule.channel())) continue;
-                matches++;
+                var match = rule.keywords().match(title);
+                if (match == HotdealKeywords.Match.NONE) continue;
+                var prior = recipients.get(rule.channel());
+                if (prior == null || match.compareTo(prior.match()) < 0) {
+                    recipients.put(rule.channel(), new Hit(rule, match));
+                }
+            }
+            if (recipients.isEmpty()) continue;
+            matches += recipients.size();
+            var candidate = new Seen(item.id(), HotdealMatch.resolve(item.deal(), products));
+            for (var hit : recipients.values()) {
+                var rule = hit.rule();
                 var seen = recent.computeIfAbsent(rule.channel(), key -> new ArrayList<>());
-                var candidate = new Seen(item.id(), HotdealMatch.resolve(item.deal(), products));
                 if (duplicate(candidate, seen, true, skipped) >= 0) continue;
                 seen.add(candidate);
                 var target = new Target(rule.channel(), item.fallback());
-                grouped.computeIfAbsent(target, key -> new ArrayList<>()).add(new Row(item, rule.keyword()));
+                grouped.computeIfAbsent(target, key -> new ArrayList<>())
+                        .add(new Row(item, hit.match().describe(rule.keyword())));
             }
         }
         HotdealEvents.dm(dm, matches, grouped.values().stream().mapToInt(List::size).sum());
@@ -166,7 +177,8 @@ public class HotdealNotifications {
         return parts.size();
     }
 
-    private record Rule(String channel, String keyword, List<String> terms) {}
+    private record Rule(String channel, String keyword, HotdealKeywords keywords) {}
+    private record Hit(Rule rule, HotdealKeywords.Match match) {}
 
     private List<Rule> rules() {
         var result = new ArrayList<Rule>();
@@ -175,7 +187,7 @@ public class HotdealNotifications {
             if (terms.isEmpty()) continue;
             Arrays.stream(MemberEnum.values()).filter(m -> m != MemberEnum.SYSTEM && m.getTarget().equals(rule.getTarget()))
                     .map(MemberEnum::getDirectChannelId).filter(id -> id != null && !id.isBlank()).findFirst()
-                    .ifPresent(id -> result.add(new Rule(id, rule.getKeyword(), terms)));
+                    .ifPresent(id -> result.add(new Rule(id, rule.getKeyword(), new HotdealKeywords(terms))));
         }
         return result;
     }

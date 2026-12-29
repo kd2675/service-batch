@@ -87,13 +87,6 @@ record HotdealQuery(List<String> terms, int page, int size) {
     }
 
     static boolean matches(Deal item, List<String> terms) {
-        return !terms.isEmpty() && terms.stream().allMatch(term -> {
-            String ledger = provider(term);
-            if (!ledger.isEmpty()) return item.provider().equals(ledger);
-            String board = source(term);
-            if (!board.isEmpty()) return item.source().equals(board);
-            return item.title().toLowerCase(Locale.ROOT).contains(term)
-                    || item.merchant().equalsIgnoreCase(term) || item.category().equalsIgnoreCase(term);
-        });
+        return new HotdealKeywords(terms).match(new HotdealKeywords.Candidate(item)) != HotdealKeywords.Match.NONE;
     }
 }

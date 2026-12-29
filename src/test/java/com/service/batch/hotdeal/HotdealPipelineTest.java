@@ -1101,6 +1101,48 @@ class HotdealPipelineTest {
         assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(2);
     }
 
+    @Test
+    void similarKeywordsOnlyAffectNewPrivateMatchesAndPreferAnExactRulePerRecipient() {
+        settings.setDmEnabled(true);
+        settings.setChannelEnabled(true);
+        var first = MemberEnum.values()[0];
+        var second = MemberEnum.values()[1];
+        var subs = new java.util.ArrayList<HotdealAlimEntity>();
+        for (var member : List.of(first, second)) {
+            subs.add(HotdealAlimEntity.builder().target(member.getTarget()).keyword("갤럭시,S25").build());
+        }
+        for (String keyword : List.of("겔럭시,S25", "로지텍", "RTX5070")) {
+            subs.add(HotdealAlimEntity.builder().target(first.getTarget()).keyword(keyword).build());
+        }
+        when(rules.findBySendYn("n")).thenReturn(subs);
+        var live = new HotdealStore.Publication(false, false, true, true);
+        var old = filter("old-ppomppu-180", "이전 겔럭시 S25", 10000, "몰");
+        store.snapshot("SHEET", List.of(old), NOW.minusMinutes(10), HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, false, false), null);
+        var phone = filter("new-ppomppu-181", "겔럭시 S25 자급제", 30000, "몰");
+        store.snapshot("SHEET", List.of(old, phone,
+                filter("other-ppomppu-182", "겔럭시 S250", 20000, "몰"),
+                filter("alias-ppomppu-183", "Logitech MX Master", 15000, "몰"),
+                filter("space-ppomppu-184", "RTX 5070", 50000, "몰")), NOW, HotdealStore.State.NEW, live, null);
+        assertThat(queueAt(2)).isEqualTo(3);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(8); // 4 channel, 3 first recipient, 1 second
+        String sql = "SELECT message FROM MATTERMOST_OUTBOX WHERE channel_id=?";
+        assertThat(jdbc.queryForObject(sql, String.class, first.getDirectChannelId()))
+                .contains("겔럭시,S25", "로지텍 · 별칭", "RTX5070 · 띄어쓰기")
+                .containsOnlyOnce("겔럭시 S25 자급제").doesNotContain("유사 철자", "S250", "이전");
+        assertThat(jdbc.queryForObject(sql, String.class, second.getDirectChannelId()))
+                .contains("갤럭시,S25 · 유사 철자").containsOnlyOnce("겔럭시 S25 자급제")
+                .doesNotContain("S250", "이전", "로지텍", "RTX");
+        assertThat(jdbc.queryForObject(sql, String.class, HotdealDigest.CHANNEL))
+                .contains("새 핫딜 4건", "겔럭시 S250").doesNotContain("유사 철자", "별칭", "갤럭시,S25");
+        assertThat(store.search(HotdealQuery.parse("갤럭시", false), NOW.plusMinutes(3))).isEmpty();
+        store.snapshot("SHEET", List.of(filter(phone.key(), "겔럭시 S25 자급제", 25000, "몰")),
+                NOW.plusMinutes(5), HotdealStore.State.NEW, live, null);
+        assertThat(queueAt(7)).isZero();
+        assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(3);
+        verifyNoInteractions(messages, client);
+    }
+
     private int queue() {
         return queueAt(22);
     }

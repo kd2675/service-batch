@@ -156,6 +156,7 @@ public class HotdealCommands {
 
     private String dmStatus() {
         return ready(true) ? "자동 DM 예약 가능 · 신규 핫딜 중 등록 조건에 맞는 글을 5분마다 중복 없이 보냅니다."
+                + "\n상품명은 띄어쓰기·한영 별칭·유사 철자도 확인합니다. 모델 번호와 용량은 구분합니다. `$도움말 핫딜알림`"
                 : "자동 DM은 꺼져 있습니다. 키워드 등록만으로 알림이 발송되지는 않습니다.";
     }
 }

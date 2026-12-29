@@ -46,6 +46,8 @@ class WebhookCommandsTest {
     void hotdealHelpConnectsSearchAndMyNotificationsWithoutExecutingEither() {
         assertThat(helpReply("$도움말 핫딜")).contains("`$핫딜 뽐뿌,SSD 0 10`", "`$hs`", "`$hsa`",
                 "`$핫딜상태`", "`$핫딜알림 그래픽카드`", "`$핫딜목록`", "`$핫딜해제 12`", "참여자에게 보입니다");
+        assertThat(helpReply("$도움말 핫딜알림")).contains("아이페드", "영문 5자", "로지텍", "Logitech",
+                "`$핫딜알림 SSD,1TB`", "11TB는 제외", "채널에 보입니다");
     }
 
     @Test
