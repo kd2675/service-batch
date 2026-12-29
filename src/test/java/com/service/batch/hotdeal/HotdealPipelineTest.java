@@ -1,0 +1,751 @@
+package com.service.batch.hotdeal;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.service.batch.cron.writer.MattermostOutbox;
+import com.service.batch.database.crawling.entity.HotdealAlimEntity;
+import com.service.batch.database.crawling.repository.HotdealAlimEntityREP;
+import com.service.batch.database.crawling.repository.MattermostSentREP;
+import com.service.batch.hotdeal.HotdealClient.Reply;
+import com.service.batch.service.webhook.api.vo.MemberEnum;
+import com.service.batch.utils.MattermostUtil;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+
+import static com.service.batch.hotdeal.HotdealCollector.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class HotdealPipelineTest {
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 29, 10, 40);
+    private final HotdealClient client = mock(HotdealClient.class);
+    private final HotdealSettings settings = new HotdealSettings();
+    private final HotdealAlimEntityREP rules = mock(HotdealAlimEntityREP.class);
+    private final MattermostUtil messages = mock(MattermostUtil.class);
+    private final JdbcDataSource db = new JdbcDataSource();
+    private HotdealStore store;
+    private HotdealCollector collector;
+    private HotdealNotifications notifications;
+    private JdbcTemplate jdbc;
+    private TransactionTemplate tx;
+
+    @BeforeEach
+    void localDatabase() {
+        db.setURL("jdbc:h2:mem:deals-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/hotdeal_collection.sql"),
+                new ClassPathResource("db/ddl/mattermost_outbox.sql")).execute(db);
+        var manager = new DataSourceTransactionManager(db);
+        jdbc = new JdbcTemplate(db);
+        tx = new TransactionTemplate(manager);
+        store = new HotdealStore(db, manager);
+        collector = new HotdealCollector(settings, store, client);
+        var outbox = new MattermostOutbox(db, manager, messages, mock(MattermostSentREP.class));
+        var factory = new StaticListableBeanFactory();
+        factory.addBean("outbox", outbox);
+        notifications = new HotdealNotifications(store, settings, rules, factory.getBeanProvider(MattermostOutbox.class));
+        settings.setEnabled(true);
+    }
+
+    @Test
+    void disabledDoesNotRequireTablesOrTouchNetwork() throws Exception {
+        settings.setEnabled(false);
+        jdbc.execute("DROP TABLE HOTDEAL_SOURCE_STATE");
+        assertThat(collector.collect()).isZero();
+        assertThat(notifications.queue()).isZero();
+        verifyNoInteractions(client, messages, rules);
+    }
+
+    @Test
+    void dashboardCountsOnlyCommittedNewRowsAndMessagesAndNeverLogsContent() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setDirectSources(Set.of());
+        when(client.get(SHEET_STATUS, null)).thenReturn(status(false));
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(1), deal(2)), page(deal(1), deal(2)));
+        Logger logger = (Logger) LoggerFactory.getLogger("second.operations.batch");
+        var captured = new ListAppender<ILoggingEvent>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            collector.collect(NOW);
+            collector.collect(NOW.plusMinutes(10));
+            collector.collect(NOW.plusMinutes(20));
+            tx.executeWithoutResult(status -> {
+                assertThat(notifications.queue(NOW.plusMinutes(21))).isOne();
+                status.setRollbackOnly();
+            });
+            assertThat(queue()).isOne();
+            var lines = captured.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(lines).contains(
+                    "event=hotdeal_feed job=insHotdealJob result=OK feed=SHEET observed=2 added=1 gaps=0 stale=0",
+                    "event=hotdeal_feed job=insHotdealJob result=OK feed=SHEET observed=2 added=0 gaps=0 stale=0",
+                    "event=hotdeal_site job=insHotdealJob result=OBSERVED feed=SHEET site=PPOMPPU observed=2 added=1",
+                    "event=hotdeal_site job=insHotdealJob result=STALE feed=STATUS site=RULIWEB observed=0 added=0");
+            assertThat(lines).filteredOn(line -> line.contains("event=hotdeal_delivery"))
+                    .containsExactly("event=hotdeal_delivery job=sendHotdealJob result=QUEUED target=CHANNEL");
+            assertThat(lines).allSatisfy(line -> assertThat(line).doesNotContain("상품", "item-ppomppu", "@channel", "https://"));
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
+    }
+
+    @Test
+    void upgradesOldTablesWithoutTurningPreviouslyObservedItemsIntoNotifications() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), pageAt("", deal(2),deal(1)));
+        collector.collect(NOW);
+        jdbc.execute("DROP TABLE HOTDEAL_SHEET_GAP");
+        jdbc.execute("ALTER TABLE HOTDEAL_ITEM DROP COLUMN channel_on_confirmation");
+        jdbc.execute("ALTER TABLE HOTDEAL_ITEM DROP COLUMN dm_on_confirmation");
+        jdbc.update("UPDATE HOTDEAL_ITEM SET is_fallback=TRUE");
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/hotdeal_upgrade_confirmation.sql"),
+                new ClassPathResource("db/ddl/hotdeal_collection.sql")).execute(db);
+        settings.setChannelEnabled(true);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(store.gaps()).isEmpty();
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+        assertThat(count("HOTDEAL_ITEM WHERE channel_on_confirmation OR dm_on_confirmation")).isZero();
+        assertThat(queueAt(11)).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+    }
+
+    @Test
+    void newPostsBehindOldIdsAreStoredAndSameTargetMatchingTwoKeywordsOnlyQueuesOnce() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setDmEnabled(true);
+        subscribe("상품", "새");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(900)))
+                .thenReturn(page(deal(900), deal(101))).thenReturn(page(deal(101), deal(900)));
+        healthy();
+        collector.collect(NOW);
+        assertThat(queue()).isZero();
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queue()).isEqualTo(2);
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(queue()).isZero();
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+        assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(2);
+        assertThat(jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class)).allSatisfy(message ->
+                assertThat(message).contains("101", "미상", "상품", "무료", "＠channel").doesNotContain("900","@channel"));
+        verifyNoInteractions(messages);
+    }
+
+    @Test
+    void shadowRowsAreNotReplayedWhenNotificationsTurnOn() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(1), deal(2)), page(deal(2), deal(3)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        settings.setChannelEnabled(true);
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(queue()).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class)).contains("상품 3").doesNotContain("상품 2");
+    }
+
+    @Test
+    void denialIsDurableAcrossWorkersAndDoesNotTryAnotherPathOnTheHost() throws Exception {
+        when(client.get(SHEET_API, null)).thenReturn(response(403,"blocked"));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(direct(77));
+        collector.collect(NOW);
+        new HotdealCollector(settings, store, client).collect(NOW.plusDays(1));
+        assertThat(store.state("SHEET").result()).isEqualTo("DENIED");
+        assertThat(count("HOTDEAL_ITEM")).isOne();
+        verify(client, times(1)).get(any(), any());
+        verify(client, times(2)).direct(DealSource.RULIWEB, null);
+    }
+
+    @Test
+    void validStatus503RoutesOnlyAffectedSourceAndCachesThatDecision() throws Exception {
+        settings.setDirectSources(Set.of(DealSource.RULIWEB, DealSource.PPOMPPU));
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(77)));
+        when(client.get(SHEET_STATUS, null)).thenReturn(status(false));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(direct(77));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        verify(client).get(SHEET_STATUS, null);
+        verify(client, never()).direct(eq(DealSource.PPOMPPU), any());
+        verify(client, times(2)).direct(DealSource.RULIWEB, null);
+        assertThat(store.state("STATUS").stale()).containsExactly("RULIWEB");
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+    }
+
+    @Test
+    void missingOutboxNeverFallsBackToASynchronousPost() throws Exception {
+        settings.setChannelEnabled(true);
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(1), deal(2)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        var unavailable = new HotdealNotifications(store, settings, rules,
+                new StaticListableBeanFactory().getBeanProvider(MattermostOutbox.class));
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> unavailable.queue(NOW.plusMinutes(11))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("batch.dispatch.enabled");
+        assertThat(count("HOTDEAL_DELIVERY")).isZero();
+        verifyNoInteractions(messages);
+        assertThat(queue()).isOne();
+    }
+
+    @Test
+    void disabledFallbackStillCollectsButDoesNotPublishWhenThePrimaryIsDown() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setDmEnabled(true);
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), response(403,""));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(direct(42));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+        assertThat(queue()).isZero();
+        verifyNoInteractions(messages, rules);
+    }
+
+    @Test
+    void retryAfterIsSharedAndDoesNotDeactivateHealthySecondary() throws Exception {
+        settings.setDirectSources(Set.of());
+        settings.setUjuEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(new Reply(429, new byte[0], "7200", null));
+        when(client.get(UJU_API, null)).thenReturn(response(200, """
+                {"latest_deals":[{"id":3,"title":"상품","price_krw":3200,"shipping_krw":0,"total_krw":3200,
+                "url":"https://ujudeal.com/deal/3","observed_at":"2026-12-29T01:40:00Z"}]}
+                """));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(70));
+        assertThat(store.state("SHEET").next()).isEqualTo(NOW.plusHours(2));
+        assertThat(retryAt(NOW, 1, true, "Tue, 29 Dec 2026 04:40:00 GMT")).isEqualTo(NOW.plusHours(3));
+        verify(client, times(1)).get(SHEET_API, null);
+        verify(client, never()).get(SHEET_RSS, null);
+        verify(client, times(2)).get(UJU_API, null);
+        assertThat(count("HOTDEAL_ITEM")).isOne();
+    }
+
+    @Test
+    void invalidHtmlIsAnErrorAndNotANormalEmptyRun() throws Exception {
+        settings.setDirectSources(Set.of());
+        when(client.get(SHEET_API, null)).thenReturn(response(200, "<html>blocked</html>"));
+        when(client.get(SHEET_RSS, null)).thenReturn(response(502, ""));
+        assertThatThrownBy(() -> collector.collect(NOW)).isInstanceOf(IllegalStateException.class);
+        assertThat(store.state("SHEET").result()).isEqualTo("INVALID_FEED");
+        assertThat(store.state("SHEET_RSS").result()).isEqualTo("HTTP_502");
+        assertThat(count("HOTDEAL_ITEM")).isZero();
+    }
+
+    @Test
+    void invalidJsonFallsBackToRssAndJsonRecoveryDoesNotRepublishSameSlug() throws Exception {
+        settings.setDirectSources(Set.of());
+        settings.setPublishFallback(true);
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(8)), response(200,"{}"), page(deal(8),deal(9)));
+        healthy();
+        when(client.get(SHEET_RSS, null)).thenReturn(new Reply(200,
+                DealParserTest.rss("https://hotdealsheet.com/deal/item-ppomppu-9", "[몰] 상품 9"), null, "v1"));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queue()).isOne();
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(queue()).isZero();
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+        assertThat(store.state("SHEET").failures()).isZero();
+        assertThat(store.state("SHEET_RSS").etag()).isEqualTo("v1");
+    }
+
+    @Test
+    void cursorIsEncodedOnceAndStopsAtOverlap() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(11)), page(deal(12)));
+        URI next = URI.create(SHEET_API + "?cursor=x%2B%2F%3D%3D%26");
+        when(client.get(next, null)).thenReturn(page(deal(13), deal(11)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        verify(client).get(next, null);
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(3);
+    }
+
+    @Test
+    void fullPagesResumeAfterRestartWithoutBlockingFreshPosts() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(range(30, "old"), range(121, "p2"), range(122, "new"));
+        when(client.get(cursor("p2"), null)).thenReturn(range(91, "p3"));
+        when(client.get(cursor("p3"), null)).thenReturn(range(61, "p4"));
+        when(client.get(cursor("p4"), null)).thenReturn(range(31, "old"));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(120);
+        assertThat(store.state("SHEET").result()).isEqualTo("PARTIAL");
+        assertThat(store.state("SHEET").success()).isEqualTo(NOW);
+        verify(client, never()).get(cursor("p4"), null);
+        new HotdealCollector(settings, store, client).collect(NOW.plusMinutes(20));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(122);
+        assertThat(store.state("SHEET").result()).isEqualTo("OK");
+        verify(client).get(cursor("p4"), null);
+    }
+
+    @Test
+    void failedSecondPageKeepsFirstPageAndRetriesOnlyUnfinishedWork() throws Exception {
+        healthy();
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), pageAt("next", deal(3)), pageAt("next", deal(3)));
+        when(client.get(cursor("next"), null)).thenReturn(response(502, ""), page(deal(2), deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(store.state("SHEET").result()).isEqualTo("PARTIAL");
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+        assertThat(queueAt(11)).isOne();
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(3);
+        assertThat(queueAt(21)).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+        verify(client, times(2)).get(cursor("next"), null);
+    }
+
+    @Test
+    void aBrokenCursorDoesNotBlockTheHeadOrAdvanceTheLastCompleteScan() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), pageAt("missing", deal(3)), page(deal(4),deal(3)),
+                page(deal(5),deal(4)), page(deal(6),deal(5)));
+        when(client.get(cursor("missing"), null)).thenReturn(response(502, ""), response(502, ""), page(deal(2),deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(store.state("SHEET_PAGE").next()).isEqualTo(NOW.plusMinutes(40));
+        collector.collect(NOW.plusMinutes(30));
+        verify(client, times(2)).get(cursor("missing"), null);
+        assertThat(count("HOTDEAL_ITEM WHERE external_key='item-ppomppu-5'")).isOne();
+        assertThat(store.state("SHEET").success()).isEqualTo(NOW);
+        assertThat(store.gaps()).containsExactly("missing");
+        collector.collect(NOW.plusMinutes(40));
+        assertThat(store.gaps()).isEmpty();
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(6);
+        assertThat(store.state("SHEET_PAGE").failures()).isZero();
+        assertThat(store.state("SHEET").success()).isEqualTo(NOW.plusMinutes(40));
+    }
+
+    @Test
+    void aRateLimitedCursorPausesTheWholeHostButKeepsTheConfirmedFirstPage() throws Exception {
+        healthy();
+        settings.setDirectSources(Set.of());
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), pageAt("limited", deal(2)));
+        var received = NOW.plusMinutes(30).plusSeconds(8);
+        when(client.get(cursor("limited"), null)).thenReturn(new Reply(429, new byte[0], "7200", null, false, received));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(30));
+        assertThat(store.gaps()).containsExactly("limited");
+        assertThat(store.state("SHEET_PAGE").result()).isEqualTo("THROTTLED");
+        assertThat(store.state("SHEET_PAGE").next()).isEqualTo(received.plusHours(2));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(2);
+        assertThatThrownBy(() -> collector.collect(NOW.plusMinutes(100))).isInstanceOf(IllegalStateException.class);
+        verify(client, times(2)).get(SHEET_API, null);
+        verify(client).get(SHEET_STATUS, null);
+        verify(client, never()).get(SHEET_RSS, null);
+    }
+
+    @Test
+    void repeatedCursorIsBoundedAndCannotMasqueradeAsACompleteScan() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)),pageAt("stuck",deal(3)));
+        when(client.get(cursor("stuck"), null)).thenReturn(pageAt("stuck",deal(2)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        collector.collect(NOW.plusMinutes(20));
+        verify(client, times(2)).get(cursor("stuck"), null);
+        assertThat(store.gaps()).containsExactly("stuck");
+        assertThat(store.state("SHEET").result()).isEqualTo("PARTIAL");
+        assertThat(store.state("SHEET").success()).isEqualTo(NOW);
+    }
+
+    @Test
+    void rolledBackPageStateDoesNotAdvanceItemsOrCursors() throws Exception {
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), pageAt("next", deal(2)));
+        when(client.get(cursor("next"), null)).thenReturn(response(500, ""));
+        collector.collect(NOW);
+        tx.executeWithoutResult(status -> {
+            try {
+                collector.collect(NOW.plusMinutes(10));
+            } catch (InterruptedException failure) {
+                throw new AssertionError(failure);
+            }
+            assertThat(store.gaps()).containsExactly("next");
+            status.setRollbackOnly();
+        });
+        assertThat(count("HOTDEAL_ITEM")).isOne();
+        assertThat(store.state("SHEET_PAGE").result()).isEqualTo("NEW");
+        assertThat(store.gaps()).isEmpty();
+        assertThat(store.state("SHEET").success()).isEqualTo(NOW);
+    }
+
+    @Test
+    void rssIsNotAJsonCheckpointAndOnlyFreshUnpublishedRowsArePromoted() throws Exception {
+        healthy();
+        settings.setChannelEnabled(true);
+        settings.setDirectSources(Set.of());
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), response(502,""),
+                range(32, "p2"), range(32, "p2"));
+        when(client.get(SHEET_RSS, null)).thenReturn(sheetRss(32));
+        when(client.get(cursor("p2"), null)).thenReturn(page(deal(2), deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queueAt(11)).isZero();
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(32);
+        assertThat(count("HOTDEAL_ITEM WHERE is_fallback")).isZero();
+        assertThat(queueAt(21)).isEqualTo(7);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(31);
+        collector.collect(NOW.plusMinutes(26));
+        assertThat(queueAt(27)).isZero();
+        verify(client).get(cursor("p2"), null);
+    }
+
+    @Test
+    void rssCapturedWhenChannelWasOffStaysSilentOnConfirmation() throws Exception {
+        healthy();
+        settings.setDirectSources(Set.of());
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), response(502,""), page(deal(2), deal(1)));
+        when(client.get(SHEET_RSS, null)).thenReturn(sheetRss(2));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        settings.setChannelEnabled(true);
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(queueAt(21)).isZero();
+        assertThat(count("HOTDEAL_ITEM WHERE is_fallback")).isZero();
+    }
+
+    @Test
+    void confirmationPreservesTheOriginalDmAudienceAndVerifiedLinkAcrossReplays() throws Exception {
+        healthy();
+        settings.setDirectSources(Set.of());
+        settings.setDmEnabled(true);
+        settings.setDetailLimit(1);
+        subscribe("상품", "새");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), response(502,""), page(deal(2), deal(1)));
+        when(client.get(SHEET_RSS, null)).thenReturn(sheetRss(2));
+        URI detail = URI.create(SHEET_API + "/item-ppomppu-2");
+        when(client.get(detail, null)).thenReturn(response(200, """
+                {"deal":{"slug":"item-ppomppu-2","sourceSlug":"ppomppu","isExpired":false,
+                "sourceUrl":"https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&page=1&no=2"}}
+                """));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        settings.setChannelEnabled(true);
+        collector.collect(NOW.plusMinutes(20));
+        collector.collect(NOW.plusMinutes(26));
+        assertThat(queueAt(27)).isOne();
+        assertThat(jdbc.queryForObject("SELECT category FROM MATTERMOST_OUTBOX", String.class)).isEqualTo("hotdeal-feed-dm");
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&no=2");
+        verify(client).get(detail, null);
+    }
+
+    @Test
+    void delayedConfirmationDoesNotReleaseAnOldPost() throws Exception {
+        healthy();
+        settings.setDirectSources(Set.of());
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), response(502,""), page(deal(2), deal(1)));
+        when(client.get(SHEET_RSS, null)).thenReturn(sheetRss(2));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(count("HOTDEAL_ITEM WHERE channel_on_confirmation")).isOne();
+        collector.collect(NOW.plusMinutes(70));
+        assertThat(count("HOTDEAL_ITEM WHERE channel_on_confirmation OR channel_pending")).isZero();
+        assertThat(queueAt(71)).isZero();
+    }
+
+    @Test
+    void detailThrottleKeepsValidatedListAndStopsFurtherRequestsOnTheHost() throws Exception {
+        healthy();
+        settings.setDirectSources(Set.of());
+        settings.setDetailLimit(2);
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(2), deal(3), deal(1)));
+        when(client.get(URI.create(SHEET_API + "/item-ppomppu-2"), null))
+                .thenReturn(new Reply(429, new byte[0], "7200", null));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(30));
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(3);
+        assertThat(queueAt(31)).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+        assertThatThrownBy(() -> collector.collect(NOW.plusMinutes(100))).isInstanceOf(IllegalStateException.class);
+        verify(client, times(2)).get(SHEET_API, null);
+        verify(client).get(SHEET_STATUS, null);
+        verify(client, never()).get(URI.create(SHEET_API + "/item-ppomppu-3"), null);
+        verify(client, never()).get(SHEET_RSS, null);
+    }
+
+    @Test
+    void staleAcrossAllSevenSitesEnablesFreshUjuPostsEvenWithSuccessfulHttp() throws Exception {
+        settings.setUjuEnabled(true);
+        settings.setPublishFallback(true);
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)));
+        when(client.get(SHEET_STATUS, null)).thenReturn(response(503, """
+                {"checkedAt":"2026-12-29T01:40:00Z","ok":false,"sources":[],
+                 "stale":["ppomppu","clien","damoang","arcalive","eomisae","ruliweb","quasarzone"]}
+                """));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(response(403, ""));
+        when(client.get(UJU_API, null)).thenReturn(uju(1), uju(2));
+        collector.collect(NOW);
+        assertThat(queueAt(1)).isZero();
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queueAt(11)).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class)).contains("우주딜 상품 2");
+        assertThat(store.state("STATUS").stale()).hasSize(7);
+    }
+
+    @Test
+    void staleSingleSiteDoesNotOpenTheUjuFloodgate() throws Exception {
+        settings.setUjuEnabled(true);
+        settings.setPublishFallback(true);
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)));
+        when(client.get(SHEET_STATUS, null)).thenReturn(status(false));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(response(403, ""));
+        when(client.get(UJU_API, null)).thenReturn(uju(1), uju(2));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queueAt(11)).isZero();
+    }
+
+    @Test
+    void pausedTargetsKeepTheirOwnQueueUntilReenabledWithoutReplayingOtherTarget() throws Exception {
+        healthy();
+        settings.setChannelEnabled(true);
+        settings.setDmEnabled(true);
+        subscribe("상품", "새");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(2),deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        settings.setChannelEnabled(false);
+        settings.setDmEnabled(false);
+        assertThat(queueAt(11)).isZero();
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending AND dm_pending")).isOne();
+        settings.setChannelEnabled(true);
+        assertThat(queueAt(12)).isOne();
+        assertThat(count("HOTDEAL_ITEM WHERE dm_pending AND NOT channel_pending")).isOne();
+        settings.setDmEnabled(true);
+        assertThat(queueAt(13)).isOne();
+        assertThat(queueAt(14)).isZero();
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+    }
+
+    @Test
+    void laterExplicitExpiryCancelsPendingItemAndCannotBeUndoneByCachedPage() throws Exception {
+        healthy();
+        settings.setChannelEnabled(true);
+        String expired = deal(2).replace("\"price\":null", "\"price\":null,\"isExpired\":true");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(2),deal(1)),
+                page(expired, deal(1)), page(deal(2), deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        collector.collect(NOW.plusMinutes(20));
+        collector.collect(NOW.plusMinutes(26));
+        assertThat(queueAt(27)).isZero();
+        assertThat(count("HOTDEAL_ITEM WHERE is_expired AND NOT channel_pending")).isOne();
+    }
+
+    @Test
+    void recoveredSheetAndDirectBoardAgreeOnEquivalentShippingSpelling() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        healthy();
+        String restored = deal(77).replace("ppomppu","ruliweb").replace("새 상품 77 @channel","[몰] 상품 (10,000원/무료배송)")
+                .replace("\"price\":null","\"price\":10000");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), response(503,""), page(restored,deal(1)));
+        when(client.get(SHEET_RSS, null)).thenReturn(response(502,""));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(new Reply(200,
+                DealParserTest.rss("https://bbs.ruliweb.com/market/board/1020/read/77", "[몰] 상품 (10,000원/무배)"), null, null));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queueAt(11)).isOne();
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(queueAt(21)).isZero();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+    }
+
+    @Test
+    void preservesForeignCurrencyThroughStorageAndTheOutbox() throws Exception {
+        settings.setChannelEnabled(true);
+        healthy();
+        String usd = deal(2).replace("ppomppu","damoang").replace("KRW","USD")
+                .replace("새 상품 2 @channel","이어폰 $109.95").replace("\"price\":null", "\"price\":110");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(usd, deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queue()).isOne();
+        assertThat(jdbc.queryForObject("SELECT price_amount FROM HOTDEAL_ITEM WHERE currency='USD'", java.math.BigDecimal.class))
+                .isEqualByComparingTo("109.95");
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("109.95 USD").doesNotContain("110원");
+    }
+
+    @Test
+    void detailBudgetAppliesOnlyToNewPostsAndExpiredOnesStaySilent() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setDetailLimit(1);
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(7)), page(deal(7), deal(8), deal(9)), page(deal(8), deal(9)));
+        URI detail = URI.create(SHEET_API + "/item-ppomppu-8");
+        when(client.get(detail, null)).thenReturn(response(200, """
+                {"deal":{"slug":"item-ppomppu-8","sourceSlug":"ppomppu","isExpired":true,
+                "sourceUrl":"https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&no=8"}}
+                """));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        collector.collect(NOW.plusMinutes(20));
+        verify(client).get(detail, null);
+        verify(client, never()).get(URI.create(SHEET_API + "/item-ppomppu-7"), null);
+        verify(client, never()).get(URI.create(SHEET_API + "/item-ppomppu-9"), null);
+        assertThat(queue()).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+        assertThat(jdbc.queryForObject("SELECT link FROM HOTDEAL_ITEM WHERE is_expired=TRUE", String.class))
+                .isEqualTo("https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&no=8");
+    }
+
+    @Test
+    void samePostThroughTheDirectFeedAndRecoveredServiceOnlyQueuesOnce() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(4)), response(503,""),
+                page(deal(4),deal(5).replace("ppomppu", "ruliweb")));
+        when(client.get(SHEET_RSS, null)).thenReturn(response(502,""));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(new Reply(200,
+                DealParserTest.rss("https://bbs.ruliweb.com/market/board/1020/read/5", "새 상품 5 @channel"), null, "v1"));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queue()).isOne();
+        collector.collect(NOW.plusMinutes(20));
+        assertThat(queue()).isZero();
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(3);
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+    }
+
+    @Test
+    void notModifiedIsSuccessOnlyAfterAValidatedFeed() throws Exception {
+        settings.setEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(response(403,""));
+        when(client.direct(DealSource.RULIWEB, null)).thenReturn(new Reply(200, direct(14).body(), null, "v1"));
+        when(client.direct(DealSource.RULIWEB, "v1")).thenReturn(response(304,""));
+        collector.collect(NOW);
+        assertThat(collector.collect(NOW.plusMinutes(10))).isZero();
+        assertThat(store.state("RULIWEB").result()).isEqualTo("UNCHANGED");
+        assertThat(count("HOTDEAL_ITEM")).isOne();
+    }
+
+    @Test
+    void outboxAndDeliveryReservationRollbackAndCompetingTransactionsQueueOnce() throws Exception {
+        settings.setChannelEnabled(true);
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(deal(1),deal(2)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        tx.executeWithoutResult(status -> {
+            assertThat(notifications.queue(NOW.plusMinutes(15))).isOne();
+            status.setRollbackOnly();
+        });
+        assertThat(count("MATTERMOST_OUTBOX")).isZero();
+        assertThat(count("HOTDEAL_DELIVERY")).isZero();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(this::queue);
+            var second = executor.submit(this::queue);
+            assertThat(first.get(5, TimeUnit.SECONDS) + second.get(5, TimeUnit.SECONDS)).isOne();
+        }
+        assertThat(count("MATTERMOST_OUTBOX")).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+        store.cleanup(NOW.plusDays(16));
+        assertThat(count("HOTDEAL_ITEM")).isZero();
+        assertThat(count("HOTDEAL_DELIVERY")).isZero();
+        assertThat(count("MATTERMOST_OUTBOX")).isOne();
+        verifyNoInteractions(messages);
+    }
+
+    private int queue() {
+        return queueAt(22);
+    }
+
+    private int queueAt(int minutes) {
+        return tx.execute(status -> notifications.queue(NOW.plusMinutes(minutes)));
+    }
+
+    private static Reply sheetRss(int id) {
+        return new Reply(200, DealParserTest.rss("https://hotdealsheet.com/deal/item-ppomppu-" + id, "상품 " + id), null, null);
+    }
+
+    private static Reply uju(int id) {
+        return response(200, """
+                {"latest_deals":[{"id":%1$d,"title":"우주딜 상품 %1$d","price_krw":3200,"shipping_krw":0,"total_krw":3200,
+                "url":"https://ujudeal.com/deal/%1$d","observed_at":"2026-12-29T01:40:00Z"}]}
+                """.formatted(id));
+    }
+
+    private static Reply range(int top, String next) {
+        return pageAt(next, IntStream.range(0, 30).mapToObj(i -> deal(top - i)).toArray(String[]::new));
+    }
+
+    private static URI cursor(String value) {
+        return URI.create(SHEET_API + "?cursor=" + value);
+    }
+
+    private static Reply pageAt(String next, String... items) {
+        return response(200, "{\"deals\":[" + String.join(",", items) + "],\"nextCursor\":\"" + next + "\"}");
+    }
+
+    private int count(String table) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+    }
+
+    private void subscribe(String first, String second) {
+        String target = MemberEnum.values()[0].getTarget();
+        when(rules.findBySendYn("n")).thenReturn(List.of(HotdealAlimEntity.builder().target(target).keyword(first).build(),
+                HotdealAlimEntity.builder().target(target).keyword(second).build()));
+    }
+
+    private void healthy() throws Exception {
+        when(client.get(SHEET_STATUS, null)).thenReturn(status(true));
+    }
+
+    static Reply status(boolean ok) {
+        return response(ok ? 200 : 503, """
+                {"checkedAt":"2026-12-29T01:40:00Z","ok":%s,"stale":%s,"sources":[],"staleAfterSeconds":900}
+                """.formatted(ok, ok ? "[]" : "[\"ruliweb\"]"));
+    }
+
+    static Reply response(int status, String body) {
+        return new Reply(status, body.getBytes(StandardCharsets.UTF_8), null, null);
+    }
+
+    private Reply direct(int key) {
+        return new Reply(200, DealParserTest.rss("https://bbs.ruliweb.com/market/board/1020/read/" + key, "루리웹 상품"), null, null);
+    }
+
+    static String deal(int id) {
+        return """
+                {"slug":"item-ppomppu-%s","title":"새 상품 %s @channel","sourceSlug":"ppomppu","currency":"KRW",
+                "sourceIsActive":true,"price":null,"shippingFee":0,"merchant":"몰","postedAt":1798507790000}
+                """.formatted(id, id);
+    }
+
+    static Reply page(String... items) {
+        return pageAt("x+/==&", items);
+    }
+}

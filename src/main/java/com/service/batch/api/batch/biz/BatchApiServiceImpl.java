@@ -2,6 +2,7 @@ package com.service.batch.api.batch.biz;
 
 import com.service.batch.cron.common.CustomJobParametersIncrementer;
 import com.service.batch.cron.job.NewsJob;
+import com.service.batch.cron.job.HotdealJob;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.service.coin.api.biz.ins.InsCoinService;
 import com.service.batch.service.lotto.biz.LottoService;
@@ -48,6 +49,10 @@ public class BatchApiServiceImpl implements BatchApiService{
     private static final String LOCK_PREFIX = "service-batch:";
     private static final Logger BATCH_EVENTS = LoggerFactory.getLogger("second.operations.batch");
     private static final Set<String> SINGLE_INSTANCE_JOB_TYPES = Set.of(
+            HotdealJob.INS_HOTDEAL_JOB,
+            HotdealJob.SEND_HOTDEAL_JOB,
+            HotdealJob.DEL_HOTDEAL_JOB,
+            HotdealJob.DEL_SENT_HOTDEAL_JOB,
             NewsJob.INS_NEWS_JOB,
             NewsJob.INS_RSS_NEWS_JOB,
             NewsJob.SEND_NEWS_FLASH_JOB,

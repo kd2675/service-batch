@@ -87,6 +87,14 @@ sport:
 batch:
   dispatch:
     enabled: ${BATCH_DURABLE_DISPATCH_ENABLED:false}
+  hotdeal:
+    enabled: ${HOTDEAL_ENABLED:false}
+    uju-enabled: ${HOTDEAL_UJU_ENABLED:true}
+    detail-limit: ${HOTDEAL_DETAIL_LIMIT:0}
+    direct-sources: ${HOTDEAL_DIRECT_SOURCES:RULIWEB}
+    channel-enabled: ${HOTDEAL_CHANNEL_ENABLED:false}
+    dm-enabled: ${HOTDEAL_DM_ENABLED:false}
+    publish-fallback: ${HOTDEAL_PUBLISH_FALLBACK:false}
 
 mattermost:
   base-url: ${MATTERMOST_BASE_URL:http://kimd0.iptime.org:8066}

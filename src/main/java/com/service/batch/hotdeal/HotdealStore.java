@@ -1,0 +1,227 @@
+package com.service.batch.hotdeal;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.orm.jpa.JpaTransactionManager;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.sql.DataSource;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+@Repository
+class HotdealStore {
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transaction;
+
+    @Autowired
+    HotdealStore(@Qualifier("crawlingTransactionManager") PlatformTransactionManager manager) {
+        this(Objects.requireNonNull(((JpaTransactionManager) manager).getDataSource()), manager);
+    }
+
+    HotdealStore(DataSource dataSource, PlatformTransactionManager manager) {
+        jdbc = new JdbcTemplate(dataSource);
+        jdbc.setQueryTimeout(10);
+        transaction = new TransactionTemplate(manager);
+    }
+
+    record State(String result, int failures, LocalDateTime success, LocalDateTime next, String etag, Set<String> stale) {
+        static final State NEW = new State("NEW", 0, null, null, null, Set.of());
+
+        boolean due(LocalDateTime now) {
+            return !result.endsWith("DENIED") && (next == null || !now.isBefore(next));
+        }
+
+        boolean restricted(LocalDateTime now) {
+            return !due(now) && (result.endsWith("DENIED") || result.equals("THROTTLED"));
+        }
+    }
+
+    State state(String feed) {
+        return jdbc.query("SELECT * FROM HOTDEAL_SOURCE_STATE WHERE feed = ?", (rs, index) -> {
+            String stale = rs.getString("stale_sources");
+            return new State(rs.getString("result"), rs.getInt("failure_count"),
+                    rs.getObject("last_success_at", LocalDateTime.class), rs.getObject("next_attempt_at", LocalDateTime.class),
+                    rs.getString("etag"), stale.isBlank() ? Set.of() : Set.copyOf(Arrays.asList(stale.split(","))));
+        }, feed).stream().findFirst().orElse(State.NEW);
+    }
+
+    void record(String feed, LocalDateTime now, State state) {
+        writeState(feed, now, state);
+        HotdealEvents.snapshot(feed, state, List.of(), Set.of(), 0);
+    }
+
+    private void writeState(String feed, LocalDateTime now, State state) {
+        String stale = String.join(",", state.stale());
+        jdbc.update("""
+                INSERT INTO HOTDEAL_SOURCE_STATE
+                  (feed, result, failure_count, last_attempt_at, last_success_at, next_attempt_at, etag, stale_sources)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE result=?, failure_count=?, last_attempt_at=?, last_success_at=?,
+                  next_attempt_at=?, etag=?, stale_sources=?
+                """, feed, state.result(), state.failures(), now, state.success(), state.next(), state.etag(), stale,
+                state.result(), state.failures(), now, state.success(), state.next(), state.etag(), stale);
+    }
+
+    Set<String> knownKeys(List<Deal> page, LocalDateTime through) {
+        return existingKeys(page, through);
+    }
+
+    // The batch job holds a shared MySQL named lock across workers. Compare before
+    // upsert so a re-observed RSS row, update or replay is never counted as a new row.
+    private Set<String> existingKeys(List<Deal> page, LocalDateTime through) {
+        if (page.isEmpty()) return Set.of();
+        String marks = String.join(",", java.util.Collections.nCopies(page.size(), "?"));
+        var args = new ArrayList<Object>();
+        args.add(page.getFirst().provider());
+        String filter = "";
+        if (through != null) {
+            filter = " AND is_fallback=FALSE AND first_seen_at <= ?";
+            args.add(through);
+        }
+        page.forEach(deal -> args.add(deal.key()));
+        return Set.copyOf(jdbc.queryForList("SELECT external_key FROM HOTDEAL_ITEM WHERE provider=?"
+                + filter + " AND external_key IN (" + marks + ")", String.class, args.toArray()));
+    }
+
+    List<String> gaps() {
+        return jdbc.queryForList("SELECT next_cursor FROM HOTDEAL_SHEET_GAP ORDER BY queue_position", String.class);
+    }
+
+    private void replaceGaps(List<String> gaps) {
+        jdbc.update("DELETE FROM HOTDEAL_SHEET_GAP");
+        for (int i = 0; i < gaps.size(); i++) {
+            jdbc.update("INSERT INTO HOTDEAL_SHEET_GAP (queue_position, next_cursor) VALUES (?,?)", i, gaps.get(i));
+        }
+    }
+
+    record Publication(boolean fallback, boolean waitForJson, boolean channel, boolean dm) {}
+    record Progress(List<String> gaps, State pageAttempt) {}
+
+    void snapshot(String feed, List<Deal> items, LocalDateTime now, State state,
+                  Publication publication, Progress progress) {
+        transaction.executeWithoutResult(status -> {
+            var existing = existingKeys(items, null);
+            if (!items.isEmpty()) saveItems(feed, items, now, publication);
+            if (progress != null) {
+                replaceGaps(progress.gaps());
+                if (progress.pageAttempt() != null) record("SHEET_PAGE", now, progress.pageAttempt());
+            }
+            writeState(feed, now, state);
+            HotdealEvents.snapshot(feed, state, items, existing, progress == null ? 0 : progress.gaps().size());
+        });
+    }
+
+    private void saveItems(String feed, List<Deal> items, LocalDateTime now, Publication publication) {
+        // Only a first, fresh RSS observation made while a target was enabled can become
+        // eligible on JSON confirmation. A replay, baseline or delivered row never rearms it.
+        boolean sheet = Deal.SHEET.equals(feed);
+        boolean rss = feed.endsWith("_RSS");
+        String update = "last_seen_at=?, is_expired=(is_expired OR ?)";
+        if (!rss) {
+            update += ", title=?, currency=?, price_amount=?, shipping_amount=?, merchant=?, category=?, posted_at=?";
+        }
+        if (sheet) {
+            update += """
+                    , link=CASE WHEN ? THEN ? ELSE link END,
+                      channel_pending=(channel_pending OR (channel_on_confirmation AND ?)),
+                      dm_pending=(dm_pending OR (dm_on_confirmation AND ?)),
+                      channel_on_confirmation=FALSE, dm_on_confirmation=FALSE, is_fallback=FALSE
+                    """;
+        }
+        var rows = new ArrayList<Object[]>(items.size());
+        for (Deal item : items) {
+            boolean fresh = item.fresh(now);
+            boolean channel = fresh && publication.channel();
+            boolean dm = fresh && publication.dm();
+            boolean wait = publication.waitForJson();
+            var args = new ArrayList<Object>(Arrays.asList(item.provider(), item.key(), item.source(),
+                    item.title(), item.link(), item.currency(), item.price(), item.shipping(), item.merchant(), item.category(),
+                    item.postedAt(), now, now, publication.fallback(), item.expired(), channel && !wait, dm && !wait,
+                    channel && wait, dm && wait, now, item.expired()));
+            if (!rss) {
+                args.addAll(Arrays.asList(item.title(), item.currency(), item.price(), item.shipping(),
+                        item.merchant(), item.category(), item.postedAt()));
+            }
+            if (sheet) args.addAll(List.of(item.hasOriginalLink(), item.link(), fresh, fresh));
+            rows.add(args.toArray());
+        }
+        jdbc.batchUpdate("""
+                INSERT INTO HOTDEAL_ITEM (provider, external_key, source_site, title, link, currency, price_amount,
+                  shipping_amount, merchant, category, posted_at, first_seen_at, last_seen_at,
+                  is_fallback, is_expired, channel_pending, dm_pending, channel_on_confirmation, dm_on_confirmation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                """ + update, rows);
+        var expired = items.stream().filter(Deal::expired)
+                .map(item -> new Object[]{item.provider(), item.key()}).toList();
+        if (!expired.isEmpty()) {
+            jdbc.batchUpdate("""
+                    UPDATE HOTDEAL_ITEM SET channel_pending=FALSE, dm_pending=FALSE,
+                        channel_on_confirmation=FALSE, dm_on_confirmation=FALSE
+                    WHERE provider=? AND external_key=?
+                    """, expired);
+        }
+    }
+
+    record Item(long id, Deal deal, boolean fallback, boolean channel, boolean dm) {}
+    record Sent(String channel, Deal deal) {}
+
+    List<Item> pending(LocalDateTime now, boolean channel, boolean dm, boolean fallback) {
+        return jdbc.query("""
+                SELECT * FROM HOTDEAL_ITEM WHERE ((channel_pending=TRUE AND ?) OR (dm_pending=TRUE AND ?))
+                  AND (is_fallback=FALSE OR ?) AND is_expired=FALSE
+                  AND posted_at >= ? AND posted_at <= ?
+                ORDER BY posted_at, id LIMIT 60 FOR UPDATE
+                """, (rs, index) -> new Item(rs.getLong("id"), read(rs), rs.getBoolean("is_fallback"),
+                rs.getBoolean("channel_pending") && channel, rs.getBoolean("dm_pending") && dm),
+                channel, dm, fallback, now.minusHours(1), now);
+    }
+
+    List<Sent> recentlyQueued(LocalDateTime now) {
+        return jdbc.query("""
+                SELECT d.channel_id, i.* FROM HOTDEAL_DELIVERY d JOIN HOTDEAL_ITEM i ON i.id=d.item_id
+                WHERE d.created_at >= ?
+                """, (rs, index) -> new Sent(rs.getString("channel_id"), read(rs)), now.minusHours(2));
+    }
+
+    private static Deal read(ResultSet rs) throws SQLException {
+        return new Deal(rs.getString("provider"), rs.getString("external_key"), rs.getString("source_site"),
+                rs.getString("title"), rs.getString("link"), rs.getString("currency"), rs.getBigDecimal("price_amount"),
+                rs.getBigDecimal("shipping_amount"), rs.getString("merchant"), rs.getString("category"),
+                rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"));
+    }
+
+    void reserved(long id, String channel, String outbox, LocalDateTime now) {
+        jdbc.update("INSERT INTO HOTDEAL_DELIVERY (item_id,channel_id,outbox_id,created_at) VALUES (?,?,?,?)",
+                id, channel, outbox, now);
+    }
+
+    void processed(List<Item> items) {
+        jdbc.batchUpdate("""
+                UPDATE HOTDEAL_ITEM SET channel_pending=(channel_pending AND NOT ?),
+                    dm_pending=(dm_pending AND NOT ?) WHERE id=?
+                """, items.stream().map(item -> new Object[]{item.channel(), item.dm(), item.id()}).toList());
+    }
+
+    void cleanup(LocalDateTime now) {
+        jdbc.update("""
+                UPDATE HOTDEAL_ITEM SET channel_pending=FALSE, dm_pending=FALSE,
+                    channel_on_confirmation=FALSE, dm_on_confirmation=FALSE
+                WHERE (channel_pending=TRUE OR dm_pending=TRUE OR channel_on_confirmation=TRUE OR dm_on_confirmation=TRUE)
+                  AND posted_at < ?
+                """, now.minusHours(1));
+        jdbc.update("DELETE FROM HOTDEAL_DELIVERY WHERE created_at < ?", now.minusDays(15));
+        jdbc.update("DELETE FROM HOTDEAL_ITEM WHERE last_seen_at < ? AND NOT EXISTS " +
+                "(SELECT 1 FROM HOTDEAL_DELIVERY d WHERE d.item_id=HOTDEAL_ITEM.id)", now.minusDays(15));
+    }
+}

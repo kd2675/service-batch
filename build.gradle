@@ -35,6 +35,7 @@ dependencies {
 
     // https://mvnrepository.com/artifact/org.jsoup/jsoup
     implementation group: 'org.jsoup', name: 'jsoup', version: '1.15.3'
+    implementation 'com.github.crawler-commons:crawler-commons:1.6'
     // https://mvnrepository.com/artifact/org.seleniumhq.selenium/selenium-java
     implementation group: 'org.seleniumhq.selenium', name: 'selenium-java', version: '4.14.1'
 //    implementation group: 'org.seleniumhq.selenium', name: 'selenium-devtools-v86', version: '4.14.1'

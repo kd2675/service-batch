@@ -2,7 +2,6 @@ package com.service.batch.cron.writer;
 
 import com.service.batch.cron.common.BasicWriter;
 import com.service.batch.database.crawling.entity.CoinEntity;
-import com.service.batch.database.crawling.entity.HotdealEntity;
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
@@ -36,7 +35,6 @@ public class MattermostWriter {
     public static final String SEND_NEWS_FLASH_AND_SAVE_MATTERMOST_SENT = "sendNewsFlashAndSaveMattermostSent";
     public static final String SEND_NEWS_MARKETING_AND_SAVE_MATTERMOST_SENT = "sendNewsMarketingAndSaveMattermostSent";
     public static final String SEND_NEWS_STOCK_AND_SAVE_MATTERMOST_SENT = "sendNewsStockAndSaveMattermostSent";
-    public static final String SEND_HOTDEAL_AND_SAVE_MATTERMOST_SENT = "sendHotdealAndSaveMattermostSent";
     public static final String SEND_COIN_AND_SAVE_MATTERMOST_SENT = "sendCoinAndSaveMattermostSent";
     public static final String DEL_MATTERMOST_UTIL_BY_ID = "delMattermostUtilById";
     public static final String DEL_ALL_MATTERMOST_SENT = "delAllMattermostSent";
@@ -95,17 +93,6 @@ public class MattermostWriter {
         };
     }
 
-    @Bean(name = SEND_HOTDEAL_AND_SAVE_MATTERMOST_SENT)
-    @StepScope
-    public BasicWriter<HotdealEntity> sendHotdealAndSaveMattermostSent() {
-        return new BasicWriter<HotdealEntity>() {
-            @Override
-            public void write(Chunk<? extends HotdealEntity> chunk) throws Exception {
-                sendOrQueue(ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL, "hotdeal", convertHotdealMattermostMessage(chunk));
-            }
-        };
-    }
-
     @Bean(name = SEND_COIN_AND_SAVE_MATTERMOST_SENT)
     @StepScope
     public BasicWriter<CoinEntity> sendCoinAndSaveMattermostSent() {
@@ -156,10 +143,6 @@ public class MattermostWriter {
 
     public String convertNewsMattermostMessage(Chunk<? extends NewsEntity> entityList) {
         return MattermostFeeds.news(entityList.getItems());
-    }
-
-    private String convertHotdealMattermostMessage(Chunk<? extends HotdealEntity> entityList) {
-        return MattermostFeeds.hotdeals(entityList.getItems());
     }
 
     public String convertCoinMattermostMessage(Chunk<? extends CoinEntity> entityList) {

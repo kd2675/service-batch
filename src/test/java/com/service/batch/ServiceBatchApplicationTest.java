@@ -2,6 +2,8 @@ package com.service.batch;
 
 import com.service.batch.cron.step.NewsStep;
 import com.service.batch.cron.writer.NewsWriter;
+import com.service.batch.hotdeal.HotdealClient;
+import com.service.batch.hotdeal.HotdealSettings;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.MusicREP;
@@ -83,6 +85,66 @@ class ServiceBatchApplicationTest {
     private PlatformTransactionManager crawlingTransaction;
     @MockBean
     private MySqlNamedLock namedLock;
+    @MockBean
+    private HotdealClient hotdealClient;
+
+    @Test
+    void hotdealJobsUseIsolatedSnapshotsWithoutNetworkTransactionsOrShadowDeliveries() throws Exception {
+        var settings = context.getBean(HotdealSettings.class);
+        var metadata = context.getBean("batchMasterDatasource", javax.sql.DataSource.class);
+        var crawling = context.getBean("crawlingMasterDatasource", javax.sql.DataSource.class);
+        for (var database : List.of(metadata, crawling)) {
+            try (var connection = database.getConnection()) {
+                assertThat(connection.getMetaData().getURL()).startsWith("jdbc:h2:mem:service-batch-context-");
+            }
+        }
+        new ResourceDatabasePopulator(new ClassPathResource("org/springframework/batch/core/schema-drop-h2.sql"),
+                new ClassPathResource("org/springframework/batch/core/schema-h2.sql")).execute(metadata);
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/hotdeal_collection.sql")).execute(crawling);
+        var jdbc = new JdbcTemplate(crawling);
+        var launcher = context.getBean(JobLauncher.class);
+        assertThat(settings.isEnabled()).isFalse();
+        var params = new JobParametersBuilder().addLong("slot", 1L).toJobParameters();
+        assertThat(launcher.run(jobs.getJob("insHotdealJob"), params).getStatus()).isEqualTo(BatchStatus.COMPLETED);
+        org.mockito.Mockito.verifyNoInteractions(hotdealClient);
+        var next = new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(call -> {
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            java.net.URI url = call.getArgument(0);
+            String body = switch (url.getPath()) {
+                case "/api/deals" -> """
+                        {"deals":[{"sourceSlug":"clien","sourceIsActive":true,"slug":"sample-clien-%d",
+                         "title":"테스트","price":null,"shippingFee":0,"currency":"KRW","postedAt":%d}]}
+                        """.formatted(next.incrementAndGet(), System.currentTimeMillis());
+                case "/status.json" -> """
+                        {"ok":true,"checkedAt":"%s","stale":[],"sources":[]}
+                        """.formatted(java.time.Instant.now());
+                default -> throw new AssertionError("Unexpected hotdeal URL");
+            };
+            return new HotdealClient.Reply(200, body.getBytes(java.nio.charset.StandardCharsets.UTF_8), null, null);
+        }).when(hotdealClient).get(any(), any());
+        boolean originalUju = settings.isUjuEnabled();
+        settings.setUjuEnabled(false);
+        settings.setEnabled(true);
+        try {
+            for (long run = 2; run < 4; run++) {
+                jdbc.update("UPDATE HOTDEAL_SOURCE_STATE SET next_attempt_at=NULL WHERE feed='SHEET'");
+                var execution = launcher.run(jobs.getJob("insHotdealJob"),
+                        new JobParametersBuilder().addLong("slot", run).toJobParameters());
+                assertThat(execution.getStatus()).describedAs(execution.getAllFailureExceptions().toString()).isEqualTo(BatchStatus.COMPLETED);
+                assertThat(execution.getStepExecutions()).singleElement().satisfies(step -> assertThat(step.getWriteCount()).isOne());
+            }
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM HOTDEAL_ITEM", Integer.class)).isEqualTo(2);
+            assertThat(launcher.run(jobs.getJob("sendHotdealJob"), params).getStatus()).isEqualTo(BatchStatus.COMPLETED);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM HOTDEAL_DELIVERY", Integer.class)).isZero();
+            jdbc.update("UPDATE HOTDEAL_ITEM SET last_seen_at=TIMESTAMPADD(DAY,-16,CURRENT_TIMESTAMP)");
+            assertThat(launcher.run(jobs.getJob("delHotdealJob"), params).getStatus()).isEqualTo(BatchStatus.COMPLETED);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM HOTDEAL_ITEM", Integer.class)).isZero();
+        } finally {
+            settings.setEnabled(false);
+            settings.setUjuEnabled(originalUju);
+        }
+    }
 
     @DynamicPropertySource
     static void localDataSources(DynamicPropertyRegistry properties) {

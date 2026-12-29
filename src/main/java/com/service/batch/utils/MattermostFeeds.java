@@ -39,7 +39,7 @@ public final class MattermostFeeds {
         for (var deal : deals) {
             String price = deal.getPriceStr();
             table.row(keyword, thumbnail(deal.getImg()), link(deal.getTitle(), deal.getLink()),
-                    price == null || price.isBlank() ? "0" : price, originalTime(deal.getCreatedAt()));
+                    price == null || price.isBlank() ? "미상" : price, originalTime(deal.getCreatedAt()));
         }
         return table.render();
     }
