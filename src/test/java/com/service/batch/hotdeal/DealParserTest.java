@@ -34,6 +34,40 @@ class DealParserTest {
     }
 
     @Test
+    void normalizesEscapedDisplayTextOnceWithoutChangingKeysOrCursors() {
+        var page = DealParser.sheet("""
+                {"deals":[{"slug":"A&amp;B-ruliweb-42","sourceSlug":"ruliweb","sourceIsActive":true,
+                "title":"[A&amp;B] 1 &amp; 2 팩 (&#36;12.50)","merchant":"A&amp;B","category":"C&amp;amp;D",
+                "currency":"USD","price":13,"shippingFee":null,"postedAt":1798507790000}],
+                "nextCursor":"a&amp;b"}
+                """);
+        var deal = page.deals().getFirst();
+        assertThat(page.cursor()).isEqualTo("a&amp;b");
+        assertThat(deal.key()).isEqualTo("A&amp;B-ruliweb-42");
+        assertThat(deal.link()).endsWith("A%26amp%3BB-ruliweb-42");
+        assertThat(deal.title()).isEqualTo("[A&B] 1 & 2 팩 ($12.50)");
+        assertThat(deal.merchant()).isEqualTo("A&B");
+        assertThat(deal.category()).isEqualTo("C&amp;D");
+        assertThat(deal.price()).isEqualByComparingTo("12.50");
+        var original = fromTitle("[A&B] 1 & 2 팩 ($12.50)");
+        assertThat(HotdealNotifications.same(deal, original)).isTrue();
+    }
+
+    @Test
+    void keepsJsonAndRssDisplayTextConsistentForKeywordMatching() throws Exception {
+        var json = DealParser.uju("""
+                {"latest_deals":[{"id":7,"title":"A&amp;B &#x26; C & D","mall":"A&amp;B",
+                "price_krw":1234,"shipping_krw":null,"total_krw":null,
+                "url":"https://ujudeal.com/deal/7","observed_at":"2026-12-29T01:40:00Z"}]}
+                """).getFirst();
+        var feed = DealParser.rss("UJU", rss(json.link(), "A&amp;B &amp; C & D · 1,234원")).getFirst();
+        assertThat(json.title()).isEqualTo("A&B & C & D");
+        assertThat(json.merchant()).isEqualTo("A&B");
+        assertThat(feed.title()).isEqualTo(json.title());
+        assertThat(feed.price()).isEqualByComparingTo(json.price());
+    }
+
+    @Test
     void ujuRequiresFirstPartyUrlAndConsistentAmounts() {
         var parsed = DealParser.uju("""
                 {"latest_deals":[

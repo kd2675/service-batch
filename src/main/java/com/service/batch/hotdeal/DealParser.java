@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static com.service.batch.hotdeal.Deal.*;
@@ -32,11 +33,21 @@ import static com.service.batch.hotdeal.Deal.*;
 @Slf4j
 final class DealParser {
     private static final Pattern SOURCE_SUFFIX = Pattern.compile("-([a-z]+)-[0-9]+$");
+    private static final Pattern ENTITY = Pattern.compile("&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});");
     private static final Pattern UJU_PRICE_SUFFIX = Pattern.compile(" · (\\d{1,3}(?:,\\d{3})*|\\d+)원(?:\\(([^)]*)\\))?$");
     private static final DateTimeFormatter KOREAN_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     record Page(List<Deal> deals, String cursor) {}
     record Status(Set<String> stale, boolean ok) {}
+
+    // Aggregators may retain HTML escapes in JSON and RSS text. Decode one layer
+    // at ingestion only, never when reading stored deals, links or opaque IDs.
+    private static String displayText(String raw) {
+        if (raw.indexOf('&') < 0) return raw;
+        // Even a fully escaped 512-character title fits in 33 characters per entity.
+        if (raw.length() > 512 * 33) throw new IllegalArgumentException("Oversized display text");
+        return ENTITY.matcher(raw).replaceAll(m -> Matcher.quoteReplacement(Parser.unescapeEntities(m.group(), false)));
+    }
 
     static Status status(String body, LocalDateTime now) {
         JSONObject root = new JSONObject(body);
@@ -68,11 +79,12 @@ final class DealParser {
             String key = item.getString("slug");
             if (!key.matches("[^/?#\\s\\\\]{1,512}") || key.equals(".") || key.equals("..")) return null;
             String currency = item.getString("currency");
-            String title = item.getString("title");
+            String title = displayText(item.getString("title"));
             String link = "https://hotdealsheet.com/deal/" + UriUtils.encode(key, StandardCharsets.UTF_8);
             return new Deal(SHEET, key, site.name(), title, link, currency,
-                    sheetPrice(title, currency, amount(item, "price")), amount(item, "shippingFee"), item.optString("merchant"),
-                    item.optString("category"), LocalDateTime.ofInstant(Instant.ofEpochMilli(item.getLong("postedAt")), SEOUL),
+                    sheetPrice(title, currency, amount(item, "price")), amount(item, "shippingFee"),
+                    displayText(item.optString("merchant")), displayText(item.optString("category")),
+                    LocalDateTime.ofInstant(Instant.ofEpochMilli(item.getLong("postedAt")), SEOUL),
                     item.optBoolean("isExpired"));
         });
         String cursor = root.optString("nextCursor");
@@ -102,8 +114,9 @@ final class DealParser {
             BigDecimal shipping = amount(item, "shipping_krw");
             BigDecimal total = amount(item, "total_krw");
             if (price != null && shipping != null && total != null && price.add(shipping).compareTo(total) != 0) return null;
-            return new Deal(UJU, key, UJU, item.getString("title"), link, "KRW", price, shipping,
-                    item.optString("mall"), item.optString("category"), iso(item.getString("observed_at")), false);
+            return new Deal(UJU, key, UJU, displayText(item.getString("title")), link, "KRW", price, shipping,
+                    displayText(item.optString("mall")), displayText(item.optString("category")),
+                    iso(item.getString("observed_at")), false);
         });
     }
 
@@ -140,9 +153,9 @@ final class DealParser {
         Map<String, Deal> valid = new LinkedHashMap<>();
         for (Element row : entries) {
             try {
-                String title = row.select("title").text();
+                String title = displayText(row.select("title").text());
                 String link = row.select("link").text();
-                String category = row.select("category").text();
+                String category = displayText(row.select("category").text());
                 LocalDateTime time = ZonedDateTime.parse(row.select("pubDate").text(), DateTimeFormatter.RFC_1123_DATE_TIME)
                         .withZoneSameInstant(SEOUL).toLocalDateTime();
                 String key;
