@@ -47,64 +47,98 @@ public class HotdealNotifications {
 
     int queue(LocalDateTime now) {
         boolean channel = settings.canPublish(false) && !store.digestQueued(now);
+        boolean dm = settings.canPublish(true);
+        if (!channel && !dm) return 0;
         var outbox = outboxes.getIfAvailable();
-        boolean dm = settings.canPublish(true) && outbox != null && outbox.isShared();
-        if (!channel && !dm) {
-            if (settings.canPublish(true)) throw new IllegalStateException("Automatic DM requires batch.dispatch.enabled");
+        if (outbox == null) throw new IllegalStateException("Hotdeal outbox unavailable");
+        var pending = store.pending(now, channel, dm, settings.isPublishFallback());
+        if (pending.isEmpty()) {
+            HotdealEvents.dm(dm, 0, 0);
             return 0;
         }
-        var pending = store.pending(now, channel, dm, settings.isPublishFallback());
-        if (pending.isEmpty()) return 0;
-        if (outbox == null) {
-            throw new IllegalStateException("Hotdeal channel outbox unavailable");
+
+        var skipped = new ArrayList<HotdealStore.Duplicate>();
+        Map<String, List<Seen>> recent = new HashMap<>();
+        for (var sent : store.recentlyQueued(now, pending)) {
+            recent.computeIfAbsent(sent.channel(), key -> new ArrayList<>())
+                    .add(new Seen(sent.id(), new HotdealMatch(sent.deal()), sent.exactOnly()));
         }
-        List<Rule> rules = pending.stream().anyMatch(Item::dm) ? rules() : List.of();
+        int deliveries = queueChannel(pending, recent.getOrDefault(HotdealDigest.CHANNEL, List.of()),
+                skipped, outbox, now);
         var grouped = new LinkedHashMap<Target, List<Row>>();
-        Map<String, List<Deal>> recent = new HashMap<>();
-        for (var sent : store.recentlyQueued(now)) {
-            recent.computeIfAbsent(sent.channel(), key -> new ArrayList<>()).add(sent.deal());
-        }
-        int deliveries = queueChannel(pending, recent.getOrDefault(HotdealDigest.CHANNEL, List.of()), outbox, now);
+        List<Rule> rules = pending.stream().anyMatch(Item::dm) ? rules() : List.of();
+        int matches = 0;
         for (var item : pending) {
             if (!item.dm()) continue;
+            var recipients = new java.util.HashSet<String>();
             for (var rule : rules) {
-                if (HotdealQuery.matches(item.deal(), rule.terms())) {
-                    add(new Target(rule.channel(), item.fallback()), new Row(item, rule.keyword()), grouped, recent);
-                }
+                if (!HotdealQuery.matches(item.deal(), rule.terms()) || !recipients.add(rule.channel())) continue;
+                matches++;
+                var seen = recent.computeIfAbsent(rule.channel(), key -> new ArrayList<>());
+                var candidate = new Seen(item.id(), new HotdealMatch(item.deal()));
+                if (duplicate(candidate, seen, true, skipped) >= 0) continue;
+                seen.add(candidate);
+                var target = new Target(rule.channel(), item.fallback());
+                grouped.computeIfAbsent(target, key -> new ArrayList<>()).add(new Row(item, rule.keyword()));
             }
         }
-
+        HotdealEvents.dm(dm, matches, grouped.values().stream().mapToInt(List::size).sum());
         for (var entry : grouped.entrySet()) {
             var target = entry.getKey();
             var rows = entry.getValue();
             for (int start = 0; start < rows.size(); start += 5) {
                 var batch = rows.subList(start, Math.min(start + 5, rows.size()));
-                String id = outbox.enqueue(target.channel(), target.category(), render(batch, true));
-                for (Row row : batch) store.reserved(row.item().id(), target.channel(), id, now);
+                String id = outbox.enqueueHotdealDm(target.channel(), target.fallback(), render(batch, true));
+                for (Row row : batch) store.reserved(row.item(), target.channel(), id, now);
                 deliveries++;
             }
         }
+        store.duplicates(skipped, now);
         store.processed(pending);
         return deliveries;
     }
 
-    private int queueChannel(List<Item> pending, List<Deal> recent, MattermostOutbox outbox, LocalDateTime now) {
-        // Prefer a known community and its original link, even if the other ledger was seen later.
+    private record Seen(long id, HotdealMatch match, boolean exactOnly) {
+        Seen(long id, HotdealMatch match) { this(id, match, false); }
+    }
+
+    private static int duplicate(Seen candidate, List<Seen> seen, boolean dm, List<HotdealStore.Duplicate> skipped) {
+        int found = -1;
+        HotdealMatch.Reason best = null;
+        for (int i = 0; i < seen.size(); i++) {
+            var reason = candidate.match().compare(seen.get(i).match());
+            if (seen.get(i).exactOnly() && reason != HotdealMatch.Reason.POST) continue;
+            if (reason != null && (best == null || reason.ordinal() < best.ordinal())) {
+                best = reason;
+                found = i;
+                if (best == HotdealMatch.Reason.POST) break;
+            }
+        }
+        if (found >= 0) skipped.add(new HotdealStore.Duplicate(candidate.id(), seen.get(found).id(), dm, best));
+        return found;
+    }
+
+    private int queueChannel(List<Item> pending, List<Seen> recent,
+                             List<HotdealStore.Duplicate> skipped, MattermostOutbox outbox, LocalDateTime now) {
         var candidates = pending.stream().filter(Item::channel).sorted(Comparator.comparing(Item::fallback)).toList();
         if (candidates.isEmpty()) return 0;
         var selected = new ArrayList<Row>();
+        var batchKeys = new ArrayList<Seen>();
         for (var item : candidates) {
             Deal deal = item.deal();
-            if (recent.stream().anyMatch(sent -> same(sent, deal))) continue;
-            int match = 0;
-            while (match < selected.size() && !same(selected.get(match).item().deal(), deal)) match++;
-            if (match == selected.size()) {
+            var candidate = new Seen(item.id(), new HotdealMatch(deal));
+            if (duplicate(candidate, recent, false, skipped) >= 0) continue;
+            int match = duplicate(candidate, batchKeys, false, skipped);
+            if (match < 0) {
                 selected.add(new Row(item, ""));
+                batchKeys.add(candidate);
             } else if (deal.thumbnail() != null) {
-                Item first = selected.get(match).item();
+                var row = selected.get(match);
+                Item first = row.item();
                 if (first.deal().thumbnail() == null) {
                     var enriched = first.deal().withThumbnail(deal.thumbnail());
-                    selected.set(match, new Row(new Item(first.id(), enriched, first.fallback(), true, first.dm()), ""));
+                    selected.set(match, new Row(new Item(first.id(), enriched, first.fallback(), true, false),
+                            ""));
                 }
             }
         }
@@ -124,7 +158,7 @@ public class HotdealNotifications {
             var batch = parts.get(part);
             String id = outbox.enqueueDigest(now, part, batch.stream().anyMatch(row -> row.item().fallback()),
                     digest(batch, part + 1, parts.size(), now));
-            for (Row row : batch) store.reserved(row.item().id(), HotdealDigest.CHANNEL, id, now);
+            for (Row row : batch) store.reserved(row.item(), HotdealDigest.CHANNEL, id, now);
         }
         HotdealEvents.digest(selected.size(), candidates.size() - selected.size(),
                 selected.stream().filter(row -> row.item().deal().thumbnail() != null).count());
@@ -145,40 +179,8 @@ public class HotdealNotifications {
         return result;
     }
 
-    private static void add(Target target, Row row, Map<Target, List<Row>> grouped, Map<String, List<Deal>> recent) {
-        var seen = recent.computeIfAbsent(target.channel(), key -> new ArrayList<>());
-        Deal candidate = row.item().deal();
-        if (seen.stream().anyMatch(deal -> same(deal, candidate))) return;
-        grouped.computeIfAbsent(target, key -> new ArrayList<>()).add(row);
-        seen.add(candidate);
-    }
-
     static boolean same(Deal left, Deal right) {
-        if (left.link().equals(right.link())) return true;
-        if (left.provider().equals(right.provider()) && left.key().equals(right.key())) return true;
-        if (left.source().equals(right.source()) && !Deal.UJU.equals(left.source())) {
-            if (left.hasOriginalLink() && right.hasOriginalLink()) return left.boardId().equals(right.boardId());
-            if (sameBoardId(left, right) || sameBoardId(right, left)) return true;
-        }
-        if (!left.currency().equals(right.currency())) return false;
-        if (left.price() != null && right.price() != null && !left.price().equals(right.price())) return false;
-        if (left.shipping() != null && right.shipping() != null && !left.shipping().equals(right.shipping())) return false;
-        String a = left.comparableMerchant();
-        String b = right.comparableMerchant();
-        if (!a.isEmpty() && !b.isEmpty() && !a.equals(b)) return false;
-        boolean priceMatch = left.price() != null && left.price().equals(right.price());
-        if (left.comparableTitle().equals(right.comparableTitle())) {
-            return left.source().equals(right.source()) || priceMatch
-                    || !a.isEmpty() && a.equals(b) && left.title().equals(right.title());
-        }
-        if (!priceMatch || !"KRW".equals(left.currency())) return false;
-        String product = left.productTitle();
-        return product.length() >= 5 && product.equals(right.productTitle());
-    }
-
-    private static boolean sameBoardId(Deal sheet, Deal direct) {
-        return Deal.SHEET.equals(sheet.provider()) && direct.hasOriginalLink()
-                && sheet.key().endsWith("-" + direct.source().toLowerCase(Locale.ROOT) + "-" + direct.boardId());
+        return new HotdealMatch(left).compare(new HotdealMatch(right)) != null;
     }
 
     private static String digest(List<Row> rows, int part, int parts, LocalDateTime now) {
@@ -244,9 +246,5 @@ public class HotdealNotifications {
     }
 
     record Row(Item item, String keyword) {}
-    private record Target(String channel, boolean fallback) {
-        String category() {
-            return fallback ? "hotdeal-fallback-dm" : "hotdeal-feed-dm";
-        }
-    }
+    private record Target(String channel, boolean fallback) {}
 }

@@ -12,6 +12,27 @@ class DealParserTest {
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 29, 10, 40);
 
     @Test
+    void productKeysOnlyUseDirectStoreIdsAndConflictingCardsNeverGuess() {
+        assertThat(UjuCards.productKey("https://item.gmarket.co.kr/Item?goodscode=4919595430&src=abc"))
+                .isEqualTo("gmarket:4919595430");
+        assertThat(UjuCards.productKey("https://m.brand.naver.com/store/products/13855801090?x=ref"))
+                .isEqualTo("naver:13855801090");
+        for (var unsafe : List.of("https://naver.me/abc", "https://item.gmarket.co.kr/Item?goodscode=1&goodscode=2",
+                "https://www.coupang.com.evil.test/vp/products/1", "https://user@gift.kakao.com/product/10",
+                "https://smartstore.naver.com/../shop/products/555")) {
+            assertThat(UjuCards.productKey(unsafe)).isNull();
+        }
+        String card = """
+                <article class="deal-card" data-id="9" data-source="아카라이브">
+                 <a class="deal-title-link" href="/deal/9"></a>
+                 <a class="source" href="https://arca.live/b/hotdeal/123"></a>
+                 <a class="btn-buy" href="https://gift.kakao.com/product/%s"></a></article>
+                """;
+        assertThat(UjuCards.parse(card.formatted("1")).products()).containsEntry("9","kakao:1");
+        assertThat(UjuCards.parse(card.formatted("1") + card.formatted("2")).products()).isEmpty();
+    }
+
+    @Test
     void sheetUsesOpaqueKeysHandlesIndividualErrorsAndPreservesUnknownAmounts() {
         String json = """
                 {"deals":[null,{},{"slug":"테스트-ppomppu-42","sourceSlug":"ppomppu","sourceIsActive":true,

@@ -43,7 +43,8 @@ class HotdealRetentionTest {
                 INSERT INTO MATTERMOST_OUTBOX(id,channel_id,category,state,post_id,message,created_at,not_before)
                 VALUES (?,?,?,?,?,'digest',?,?)
                 """, id, channel, category, state, id, time, time);
-        if (recorded) store.reserved(++sequence, channel, id, time);
+        if (recorded) jdbc.update("INSERT INTO HOTDEAL_DELIVERY(item_id,channel_id,outbox_id,created_at) VALUES (?,?,?,?)",
+                ++sequence, channel, id, time);
     }
 
     @Test

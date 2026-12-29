@@ -4,6 +4,7 @@ package com.service.batch.utils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.service.batch.database.batch.entity.ResetPointEntity;
 import com.service.batch.hotdeal.HotdealDigest;
+import com.service.batch.hotdeal.HotdealDm;
 import com.service.batch.database.batch.repository.ResetPointREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
@@ -73,6 +74,10 @@ public class MattermostUtilImpl implements MattermostUtil {
     }
 
     private ResponseEntity<MattermostPostVO> post(String message, String channelId, boolean trackReset) {
+        return post(message, channelId, trackReset, HotdealDigest.CHANNEL.equals(channelId) ? digestHttp : restTemplate);
+    }
+
+    private ResponseEntity<MattermostPostVO> post(String message, String channelId, boolean trackReset, RestTemplate http) {
         if (mattermostResetState.isResetting(channelId)) {
             throw new MattermostResetBlockedException(channelId);
         }
@@ -92,7 +97,6 @@ public class MattermostUtilImpl implements MattermostUtil {
         String url = baseUrl + "/api/v4/posts";
 
         try {
-            var http = HotdealDigest.CHANNEL.equals(channelId) ? digestHttp : restTemplate;
             ResponseEntity<MattermostPostVO> response = http.exchange(url, HttpMethod.POST, entity, MattermostPostVO.class);
             var post = response.getBody();
             if (response.getStatusCode().value() != 201 || post == null || post.getId() == null
@@ -185,14 +189,34 @@ public class MattermostUtilImpl implements MattermostUtil {
     @Override
     public ResponseEntity<MattermostPostVO> sendHotdealChannel(String message) {
         verifySystemBot();
-        var response = post(message, HotdealDigest.CHANNEL, false);
+        return verifiedHotdeal(message, HotdealDigest.CHANNEL);
+    }
+
+    @Override
+    public ResponseEntity<MattermostPostVO> sendHotdealDirect(String message, String channelId) {
+        var recipient = HotdealDm.recipient(channelId).orElseThrow(MattermostUnconfirmedException::new);
+        verifySystemBot();
+        JsonNode channel = getJson("/channels/" + channelId);
+        String bot = MemberEnum.SYSTEM.getUserTokenId();
+        String user = recipient.getUserTokenId();
+        String name = channel.path("name").asText();
+        if (!channelId.equals(channel.path("id").textValue()) || !"D".equals(channel.path("type").textValue())
+                || channel.path("delete_at").asLong(-1) != 0
+                || !(name.equals(bot + "__" + user) || name.equals(user + "__" + bot))) {
+            throw new MattermostUnconfirmedException();
+        }
+        return verifiedHotdeal(message, channelId);
+    }
+
+    private ResponseEntity<MattermostPostVO> verifiedHotdeal(String message, String channelId) {
+        var response = post(message, channelId, false, digestHttp);
         var created = response.getBody();
         if (created == null || !created.getId().matches("[a-z0-9]{26}")
                 || !MemberEnum.SYSTEM.getUserTokenId().equals(created.getUserId())) {
             throw new MattermostUnconfirmedException();
         }
         JsonNode stored = getJson("/posts/" + created.getId());
-        if (!sameDigest(stored, created.getId(), message)) throw new MattermostUnconfirmedException();
+        if (!sameHotdeal(stored, created.getId(), message, channelId)) throw new MattermostUnconfirmedException();
         return response;
     }
 
@@ -213,10 +237,10 @@ public class MattermostUtilImpl implements MattermostUtil {
         }
     }
 
-    private static boolean sameDigest(JsonNode post, String id, String message) {
+    private static boolean sameHotdeal(JsonNode post, String id, String message, String channelId) {
         return id.equals(post.path("id").textValue())
                 && MemberEnum.SYSTEM.getUserTokenId().equals(post.path("user_id").textValue())
-                && HotdealDigest.CHANNEL.equals(post.path("channel_id").textValue())
+                && channelId.equals(post.path("channel_id").textValue())
                 && message.equals(post.path("message").textValue())
                 && "".equals(post.path("root_id").textValue()) && "".equals(post.path("type").textValue())
                 && post.path("delete_at").asLong(-1) == 0;
@@ -234,7 +258,7 @@ public class MattermostUtilImpl implements MattermostUtil {
             // Fetch root and replies together immediately before removal. Fail closed on missing fields.
             JsonNode thread = getJson(path + "/thread?perPage=2");
             JsonNode post = thread.path("posts").path(postId);
-            if (!sameDigest(post, postId, message)
+            if (!sameHotdeal(post, postId, message, HotdealDigest.CHANNEL)
                     || !thread.path("posts").isObject() || thread.path("posts").size() != 1
                     || !thread.path("order").isArray() || thread.path("order").size() != 1
                     || !postId.equals(thread.path("order").path(0).textValue())

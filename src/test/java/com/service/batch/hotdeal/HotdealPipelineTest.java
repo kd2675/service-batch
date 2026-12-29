@@ -976,6 +976,100 @@ class HotdealPipelineTest {
         }
     }
 
+    private Deal filter(String slug, String title, Integer price, String merchant) {
+        return new Deal("SHEET", slug, "PPOMPPU", title, "https://hotdealsheet.com/deal/" + slug,
+                "KRW", price == null ? null : java.math.BigDecimal.valueOf(price),
+                java.math.BigDecimal.ZERO, merchant, "", NOW, false);
+    }
+
+    @Test
+    void independentPostIdsMissingTermsAndModelBoundariesCannotSuppressDistinctOffers() {
+        Deal a = filter("a-ppomppu-301","필터 A1 2개",19900,"몰");
+        Deal b = filter("b-ppomppu-302","필터 A1 2개",19900,"몰");
+        Deal generic = filter("other","필터 A1 2개",19900,"몰");
+        for (var other : List.of(b, filter("key","필터 A 12개",19900,"몰"),
+                filter("unknown-seller","필터 A1 2개",19900,""),
+                filter("unknown-price","필터 A1 2개",null,"몰"),
+                filter("terms","필터 A1 2개 카드할인",19900,"몰"),
+                filter("size","필터 A1 12개",19900,"몰"))) {
+            assertThat(HotdealNotifications.same(a,other)).as(other.key()).isFalse();
+            assertThat(HotdealNotifications.same(other,a)).isFalse();
+        }
+        assertThat(HotdealNotifications.same(generic.withProduct("naver:1"), a.withProduct("naver:2"))).isFalse();
+        assertThat(HotdealNotifications.same(a.withProduct("naver:1"),
+                filter("alt","필터 A1 12개",19900,"몰").withProduct("naver:1"))).isFalse();
+        assertThat(HotdealNotifications.same(a, new Deal("UJU","99","PPOMPPU",a.title(),
+                "https://ujudeal.com/deal/99","KRW",a.price(),a.shipping(),a.merchant(),"",NOW,false,null,
+                DealSource.PPOMPPU.link("303")))).isFalse();
+        assertThat(HotdealNotifications.same(filter("unpriced","특가",null,""), filter("unpriced2","특가",null,""))).isFalse();
+        assertThat(HotdealNotifications.same(filter("cgv","[카카오 톡딜] CGV 싱글세트 (팝콘L 1개 + 탄산M 1개)",6000,"카카오"),
+                filter("cgv2","CGV 싱글세트 (팝콘L 1개 + 탄산M 1개)",6000,"카카오"))).isTrue();
+    }
+
+    @Test
+    void channelAndTwoPrivateTargetsKeepIndependentHistoryAndAuditOnlyTrueDuplicates() {
+        settings.setChannelEnabled(true);
+        settings.setDmEnabled(true);
+        settings.setPublishFallback(true);
+        var subs = new java.util.ArrayList<HotdealAlimEntity>();
+        for (int i=0;i<2;i++) {
+            for (String term : List.of("필터", "필터,뽐뿌")) {
+                subs.add(HotdealAlimEntity.builder().target(MemberEnum.values()[i].getTarget()).keyword(term).build());
+            }
+        }
+        when(rules.findBySendYn("n")).thenReturn(subs);
+        store.snapshot("SHEET", List.of(filter("a-ppomppu-301","필터 A1 2개",10000,"몰"),
+                filter("b-ppomppu-302","필터 A1 2개",10000,"몰"),
+                filter("c","필터 A 12개",10000,"몰"),
+                filter("unknown1","필터 모음",null,""),filter("unknown2","필터 모음",null,"")), NOW,
+                HotdealStore.State.NEW,new HotdealStore.Publication(false,false,true,true),null);
+        assertThat(queueAt(2)).isEqualTo(3);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(15);
+        store.snapshot("UJU", List.of(new Deal("UJU","77","PPOMPPU","필터 수정",
+                "https://ujudeal.com/deal/77","KRW",null,null,"","",NOW,false,null,
+                DealSource.PPOMPPU.link("301"),"naver:123")),NOW.plusMinutes(5),HotdealStore.State.NEW,
+                new HotdealStore.Publication(true,false,true,true),null);
+        assertThat(queueAt(7)).isZero();
+        assertThat(queueAt(12)).isZero();
+        assertThat(count("HOTDEAL_DUPLICATE WHERE target='CHANNEL' AND reason='POST' AND item_id<>matched_item_id")).isOne();
+        assertThat(count("HOTDEAL_DUPLICATE WHERE target='DM' AND reason='POST'")).isEqualTo(2);
+        assertThat(count("HOTDEAL_ITEM WHERE product_key='naver:123'")).isOne();
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending OR dm_pending")).isZero();
+        assertThat(count("HOTDEAL_ITEM")).isEqualTo(6);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(15);
+        verifyNoInteractions(messages);
+    }
+
+    @Test
+    void priceEditsAndLaterCopiesNeverRearmTheSamePostEvenOutsideLooseComparisonWindow() {
+        settings.setChannelEnabled(true);
+        settings.setDmEnabled(true);
+        settings.setPublishFallback(true);
+        subscribe("필터","필터,뽐뿌");
+        var pub = new HotdealStore.Publication(false,false,true,true);
+        String slug = "original-ppomppu-301";
+        store.snapshot("SHEET",List.of(filter(slug,"필터 1개",23910,"몰")),NOW,HotdealStore.State.NEW,pub,null);
+        assertThat(queueAt(2)).isEqualTo(2);
+        jdbc.update("UPDATE MATTERMOST_OUTBOX SET state='SENT',post_id='post'");
+        store.snapshot("SHEET",List.of(filter(slug,"필터 1개",22900,"몰")),NOW.plusMinutes(5),
+                HotdealStore.State.NEW,pub,null);
+        assertThat(queueAt(7)).isZero();
+        assertThat(store.search(HotdealQuery.parse("필터",false),NOW.plusMinutes(7)).getFirst().price())
+                .isEqualByComparingTo("22900");
+        assertThat(jdbc.queryForList("SELECT sent_price FROM HOTDEAL_DELIVERY",java.math.BigDecimal.class))
+                .allSatisfy(p -> assertThat(p).isEqualByComparingTo("23910"));
+        var later = NOW.plusHours(25);
+        var delayed = new Deal("UJU","502","PPOMPPU","필터 수정","https://ujudeal.com/deal/502",
+                "KRW",java.math.BigDecimal.valueOf(13000),java.math.BigDecimal.ZERO,"몰","",later,false,null,
+                DealSource.PPOMPPU.link("301"));
+        store.snapshot("UJU",List.of(delayed),later,HotdealStore.State.NEW,
+                new HotdealStore.Publication(true,false,true,true),null);
+        assertThat(queueAt(1502)).isZero();
+        assertThat(count("HOTDEAL_DUPLICATE WHERE reason='POST'")).isEqualTo(2);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+        assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(2);
+    }
+
     private int queue() {
         return queueAt(22);
     }
@@ -990,7 +1084,7 @@ class HotdealPipelineTest {
 
     private static Reply uju(int id) {
         return response(200, """
-                {"latest_deals":[{"id":%1$d,"title":"우주딜 상품 %1$d","price_krw":3200,"shipping_krw":0,"total_krw":3200,
+                {"latest_deals":[{"id":%1$d,"title":"우주딜 상품 %1$d","mall":"몰","price_krw":3200,"shipping_krw":0,"total_krw":3200,
                 "url":"https://ujudeal.com/deal/%1$d","observed_at":"2026-12-29T01:40:00Z"}]}
                 """.formatted(id));
     }

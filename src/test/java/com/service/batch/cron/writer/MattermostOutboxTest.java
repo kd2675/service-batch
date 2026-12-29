@@ -4,6 +4,7 @@ import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
 import com.service.batch.hotdeal.HotdealSettings;
 import com.service.batch.hotdeal.HotdealDigest;
+import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.vo.MattermostPostVO;
 import org.h2.jdbcx.JdbcDataSource;
@@ -50,6 +51,8 @@ class MattermostOutboxTest {
         runner.run(ctx -> assertThat(ctx).doesNotHaveBean(MattermostOutbox.class));
         runner.withPropertyValues("batch.hotdeal.channel-enabled=true").run(ctx ->
                 assertThat(ctx).doesNotHaveBean(MattermostOutbox.class));
+        runner.withPropertyValues("batch.hotdeal.enabled=true", "batch.hotdeal.dm-enabled=true").run(ctx ->
+                assertThat(ctx.getBean(MattermostOutbox.class).isShared()).isFalse());
         runner.withPropertyValues("batch.hotdeal.enabled=true", "batch.hotdeal.channel-enabled=true").run(ctx -> {
             assertThat(ctx.getBean(MattermostOutbox.class).isShared()).isFalse();
             assertThat(ctx.getBean(MattermostOutbox.class).health().getStatus().getCode()).isEqualTo("UP");
@@ -88,15 +91,16 @@ class MattermostOutboxTest {
         verifyNoInteractions(messages);
         MattermostPostVO response = mock(MattermostPostVO.class);
         when(response.getId()).thenReturn("id");
-        when(messages.send("keyword", "private")).thenReturn(ResponseEntity.ok(response));
+        String target = MemberEnum.values()[0].getDirectChannelId();
+        when(messages.sendHotdealDirect("keyword", target)).thenReturn(ResponseEntity.status(201).body(response));
         tx.executeWithoutResult(status -> {
-            String id = outbox.enqueue("private", "hotdeal-feed-dm", "keyword");
-            reserve(jdbc, id, 1, "private", 5);
+            String id = outbox.enqueueHotdealDm(target, false, "keyword");
+            reserve(jdbc, id, 1, target, 5);
         });
         outbox.sendNext();
-        verify(messages).send("keyword", "private");
+        verify(messages).sendHotdealDirect("keyword", target);
         verifyNoInteractions(sent);
-        assertThat(jdbc.queryForObject("SELECT state FROM MATTERMOST_OUTBOX WHERE channel_id='private'", String.class)).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT state FROM MATTERMOST_OUTBOX WHERE channel_id=?", String.class, target)).isEqualTo("SENT");
     }
 
     @Test
@@ -175,6 +179,43 @@ class MattermostOutboxTest {
         verify(messages).sendHotdealChannel("digest");
         verifyNoMoreInteractions(messages);
         verifyNoInteractions(history);
+    }
+
+    @Test
+    void isolatedDmOnlyWorkerIgnoresChannelAndGeneralWorkAndRejectsUnknownDestinations() {
+        var db = new JdbcDataSource();
+        db.setURL("jdbc:h2:mem:dm-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/mattermost_outbox.sql"),
+                new ClassPathResource("db/ddl/hotdeal_collection.sql")).execute(db);
+        var jdbc = new JdbcTemplate(db);
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(db);
+        var tx = new TransactionTemplate(manager);
+        var api = mock(MattermostUtil.class);
+        var outbox = new MattermostOutbox(db, manager, api, mock(MattermostSentREP.class));
+        var settings = new HotdealSettings();
+        settings.setEnabled(true);
+        settings.setDmEnabled(true);
+        settings.setPublishFallback(true);
+        outbox.setHotdealSettings(settings);
+        String dm = MemberEnum.values()[0].getDirectChannelId();
+        tx.executeWithoutResult(status -> {
+            outbox.enqueue("other", "news", "news");
+            outbox.enqueueDigest(LocalDateTime.now(), false, "channel");
+        });
+        org.springframework.test.util.ReflectionTestUtils.setField(outbox, "shared", false);
+        assertThatThrownBy(() -> outbox.enqueueHotdealDm("unknown", false, "x")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> outbox.enqueueHotdealDm(HotdealDigest.CHANNEL, false, "x"))
+                .isInstanceOf(IllegalStateException.class);
+        tx.executeWithoutResult(status -> reserve(jdbc, outbox.enqueueHotdealDm(dm, true, "dm"), 1, dm, 1));
+        var response = mock(MattermostPostVO.class);
+        when(response.getId()).thenReturn("confirmed");
+        when(api.sendHotdealDirect("dm", dm)).thenReturn(ResponseEntity.status(201).body(response));
+        outbox.sendNext();
+        outbox.sendNext();
+        verify(api).sendHotdealDirect("dm", dm);
+        verifyNoMoreInteractions(api);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE state='QUEUED'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE state='SENT'", Integer.class)).isOne();
     }
 
     private static void reserve(JdbcTemplate jdbc, String outbox, int item, String channel, int minutesAgo) {

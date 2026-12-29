@@ -63,8 +63,8 @@ Java 21, Spring Boot 3.2.4, Spring Batch 5 기반이다. 기존 `insHotdealJob`�
 
 ## 적용 순서
 
-1. 신규 설치는 CRAWLING DB에 [hotdeal_collection.sql](../src/main/resources/db/ddl/hotdeal_collection.sql)을 적용해 테이블 4개를 만든다. 기존 JPA 검증용 레거시 테이블은 유지한다. **이전 3개 테이블 버전을 이미 적용했다면** 수집·발송을 정지한 상태에서 `SHOW COLUMNS FROM HOTDEAL_ITEM`으로 `channel_on_confirmation`, `dm_on_confirmation` 두 열이 모두 없는지 확인한다. 둘 다 없을 때만 [hotdeal_upgrade_confirmation.sql](../src/main/resources/db/ddl/hotdeal_upgrade_confirmation.sql)을 한 번 실행한다. 이어서 `hotdeal_collection.sql`을 적용해 `HOTDEAL_SHEET_GAP`을 만든다. 기존 행의 확인 대기 값은 모두 false다. **기존 설치에서 `thumbnail_url`이 없다면** 새 워커 배포 전에 [hotdeal_upgrade_thumbnail.sql](../src/main/resources/db/ddl/hotdeal_upgrade_thumbnail.sql)을 한 번 적용한다. **`origin_url`이 없는 기존 테이블에는** [hotdeal_upgrade_origin.sql](../src/main/resources/db/ddl/hotdeal_upgrade_origin.sql)도 한 번 적용한다.
-2. 채널 발송·정리 전 CRAWLING에 [발송 대기열 DDL](../src/main/resources/db/ddl/mattermost_outbox.sql)을 적용한다. 이미 테이블과 인덱스가 있으면 추가 DDL은 없다. 채널은 `BATCH_DURABLE_DISPATCH_ENABLED=false`에서도 새 요약 두 분류만 15초마다 확인한다. 뉴스·코인 접수와 키워드 DM은 이 전환 대상에서 제외한다. 자동 DM은 [분산 접수와 발송 대기열](distributed-dispatch.md)을 별도로 활성화한 환경에서만 지원한다.
+1. 신규 설치는 CRAWLING DB에 [hotdeal_collection.sql](../src/main/resources/db/ddl/hotdeal_collection.sql)을 적용해 테이블 5개를 만든다. 기존 JPA 검증용 레거시 테이블은 유지한다. **이전 3개 테이블 버전을 이미 적용했다면** 수집·발송을 정지한 상태에서 `SHOW COLUMNS FROM HOTDEAL_ITEM`으로 `channel_on_confirmation`, `dm_on_confirmation` 두 열이 모두 없는지 확인한다. 둘 다 없을 때만 [hotdeal_upgrade_confirmation.sql](../src/main/resources/db/ddl/hotdeal_upgrade_confirmation.sql)을 한 번 실행한다. 이어서 `hotdeal_collection.sql`을 적용해 `HOTDEAL_SHEET_GAP`을 만든다. 기존 행의 확인 대기 값은 모두 false다. **기존 설치에서 `thumbnail_url`이 없다면** 새 워커 배포 전에 [hotdeal_upgrade_thumbnail.sql](../src/main/resources/db/ddl/hotdeal_upgrade_thumbnail.sql)을 한 번 적용한다. **`origin_url`이 없는 기존 테이블에는** [hotdeal_upgrade_origin.sql](../src/main/resources/db/ddl/hotdeal_upgrade_origin.sql)도 한 번 적용한다. 기존 운영 DB는 [중복 판정 업그레이드](../src/main/resources/db/ddl/hotdeal_upgrade_dedupe.sql)로 수집 글 식별자와 예약 시점 가격·제목 등의 열, 제외 이력 테이블을 한 번 추가한다. 현재 원글 번호가 검증된 기존 자료는 `post_key`를 `출처코드:번호` 형식으로 채울 수 있다. 대기 상태는 변경하지 않는다.
+2. 채널 및 DM 발송 전 CRAWLING에 [발송 대기열 DDL](../src/main/resources/db/ddl/mattermost_outbox.sql)을 적용한다. 테이블과 인덱스가 이미 있으면 추가 작업은 없다. `BATCH_DURABLE_DISPATCH_ENABLED=false`에서도 켜진 핫딜 채널과 DM의 각 두 분류만 15초마다 확인한다. 뉴스·코인의 전역 분산 접수 설정은 유지한다.
 3. 워커의 `.env`에 아래 설정을 적용한다. 운영 방침에 따라 우주딜과 직접 수집을 개별적으로 끌 수 있다.
 
 ```dotenv
@@ -77,11 +77,11 @@ HOTDEAL_DIRECT_SOURCES=RULIWEB
 HOTDEAL_CHANNEL_ENABLED=true
 HOTDEAL_REMOVE_POSTS_ENABLED=true
 HOTDEAL_RETENTION_HOURS=24
-HOTDEAL_DM_ENABLED=false
+HOTDEAL_DM_ENABLED=true
 HOTDEAL_PUBLISH_FALLBACK=true
 ```
 
-4. 최초 관찰 시 워커에서 채널 발송과 삭제를 모두 끄고 스케줄러에 `HOTDEAL_SCHEDULE_ENABLED=true`만 설정한다. 발송과 정리 cron은 각각 `-`로 둔다. 수집원별 오류, 미완료 페이지, 중복, 가격 누락을 확인한다. 이전에 관찰한 글과 기존 `HOT_DEAL` 행은 소급 발송하지 않는다.
+4. 최초 관찰 시 워커에서 채널 발송, 자동 DM과 삭제를 모두 끄고 스케줄러에 `HOTDEAL_SCHEDULE_ENABLED=true`만 설정한다. 발송과 정리 cron은 각각 `-`로 둔다. 수집원별 오류, 미완료 페이지, 중복, 가격 누락을 확인한다. 이전에 관찰한 글과 기존 `HOT_DEAL` 행은 소급 발송하지 않는다.
 5. 발송을 시작할 때 주 워커 두 대와 백업에 위 설정을 먼저 적용한다. 채널과 봇 ID를 확인하고 모든 워커의 버전·헬스·라우팅을 확인한 뒤 `server-batch`에 다음 값을 설정한다. 보조 경로 발송은 별도 선택 사항이다.
 
 ```dotenv
@@ -106,10 +106,12 @@ HOTDEAL_REMOVE_POSTS_CRON=0 4/15 * * * *
 - 금액은 환산 없이 통화 코드와 소수 금액으로 저장한다. 가격 또는 배송비가 없으면 미상으로 두고 배송비 0만 무료로 표시한다. 핫딜시트 USD 정수 금액이 제목에 한 번만 나온 달러 금액의 반올림 값과 일치하면 센트까지 보존한다. 여러 가격이 섞여 있으면 API 금액을 유지한다.
 - 제목으로 추정할 때 날짜, 무료 체험, 할인액을 상품 가격이나 배송비로 쓰지 않는다. 조건부 무료배송은 배송비 미상으로 표시한다. `(29,900/2,500)` 형식을 지원하며 두 번째 숫자가 1만 원 이상이면 명시적인 배송비 표기가 없는 한 두 숫자의 용도를 추정하지 않는다.
 - 수집 HTTP 요청 중에는 DB 트랜잭션을 열지 않는다. 출처별로 정규화한 항목과 상태를 함께 반영한다. 중복 기준은 공급처와 글 키다. 최초 수집은 기준점만 만든다. 채널은 최초 수집 후 24시간 안의 새 글을 대상으로 한다. 자동 DM과 보조 발송을 끈 상태에서의 RSS 확인 대기는 원 게시 후 1시간 이내로 제한한다. 종료가 확인된 글은 모두 제외한다.
-- 같은 회차 및 최근 24시간의 채널 예약 기록에서 원문 주소, 게시판 글 번호, 공급처·글 키를 비교한다. 자동 DM은 최근 2시간을 조회한다. 같은 게시판에서 확인된 원문 주소가 서로 다르면 분리한다. 보조 비교는 정규화한 제목이 같고 가격·배송·판매처가 충돌하지 않을 때만 적용한다. 배송비가 0 또는 미상이면 제목 끝의 무배·무료배송 표기를 통일한다. 원화 상품의 괄호 안 금액이 저장한 가격과 일치하면 쉼표와 원 단위 표기 차이도 무시한다. 서로 다른 출처는 가격이 같거나 제목과 판매처가 모두 같아야 한다. 원화 가격이 일치하면 판매처 접두어와 그 가격을 반복한 제목 끝의 금액·무료배송 표기도 비교에서 제외한다. 제목을 다르게 쓴 같은 상품은 따로 남을 수 있다. 수량과 결제 조건이 다른 글을 일괄 병합하지 않는다.
+- 발송 기록을 보관하는 15일 동안 원 게시판과 글 번호가 같은 글은 다른 원장에 늦게 들어오거나 가격이 내려가도 재발송하지 않는다. 원글 번호는 검증된 원문 링크나 출처가 일치하는 핫딜시트 슬러그에서 얻는다. 원글 번호가 서로 다른 같은 게시판의 글은 별개로 유지한다. 수정 가격은 검색 결과에 반영한다.
+- 추가 비교는 채널 24시간, 수신자별 DM 2시간 동안만 수행한다. 같은 판매 상품이라도 가격·통화, 수량·조건이 다르면 별개다. 유료 배송비와 미상은 구분한다. 가격이 일치하고 배송비가 충돌하지 않으며 모델명·수량을 포함한 상품명이 같을 때, 확인된 상품 번호가 같거나 양쪽 판매처가 명시되어 일치하면 중복 처리한다. 서로 다른 판매 상품 번호는 합치지 않는다. 비교할 때 단어 사이 공백을 보존한다. 이미 발송한 글의 제목·가격 등은 예약 당시 값을 사용한다.
+- 우주딜의 공개 카드에서 검증 가능한 판매 링크의 상품 번호만 읽는다. 구매 링크나 단축 URL에는 접속하지 않는다. `HOTDEAL_DUPLICATE`는 제외 항목, 비교 항목, 발송 대상 종류, 사유와 시각을 15일간 보관한다. `POST`는 동일 원글, `PRODUCT`는 판매 상품 번호와 조건 일치, `OFFER`는 제목·가격·판매처 등 판매 조건 일치를 뜻한다.
 - 우주딜의 상품 링크와 원장 키는 유지한다. 같은 원문 글 번호를 확인한 다른 원장의 글은 제목이 바뀌어도 중복으로 취급한다. 쿠팡 골드박스의 상품 번호는 원 게시글 번호로 사용하지 않는다. 이미지·판매처·제목만으로 출처를 추정하지 않는다.
 - 최초 미확인 글에 검증된 원문 주소(`origin_url`)가 생기면 다음 우주딜 저장 트랜잭션에서 한 번만 `source_site`를 보완한다. 목록 누락이나 RSS 재관측이 기존 근거를 덮어쓰지 않는다. 과거 글 보완은 발송 대기 상태와 이미 게시된 메시지를 변경하지 않는다.
-- 행 잠금과 대상별 고유 키로 한 채널에서 여러 키워드가 일치해도 같은 글을 한 번만 예약한다. 글당 예약 기록과 Outbox 행을 같은 트랜잭션에 쓴다. 자동 DM은 메시지당 최대 5건이다. Outbox의 `SENT`가 발송 확인 기준이다. `COMPLETED`는 배치 실행 결과다.
+- 행 잠금과 대상별 고유 키로 한 채널에서 여러 키워드가 일치해도 같은 글을 한 번만 예약한다. 글당 예약 기록과 Outbox 행을 같은 트랜잭션에 쓴다. 자동 DM은 수집 시점에 활성화된 새 글 중 게시 1시간 이내인 글만 수신자별 최대 5건씩 묶는다. 전송 직전 봇과 등록된 사용자의 1대1 채널인지 확인하고 HTTP 201 응답 후 게시물을 재조회해 작성자·채널·본문을 검증한다. Outbox의 `SENT`가 발송 확인 기준이다. `COMPLETED`는 배치 실행 결과다.
 - 예약 전에는 채널과 DM을 개별로 처리한다. 잠시 꺼진 대상의 기존 대기는 대상별 유효 기간 안에 재개할 수 있다. 종료가 확인되면 해당 글의 모든 대기를 취소한다.
 - Outbox 예약 후에는 발송 직전에 다시 검사한다. 예약 후 채널 10분 또는 DM 15분 경과, 발송 설정 해제, 레거시 `hotdeal` 분류, 예약 누락, 종료·대상별 유효 기간 경과 등 하나라도 해당하면 메시지 묶음 전체를 `REVIEW`로 보낸다. 이미 만든 메시지의 일부를 자동 편집하거나 결과가 모호한 건을 자동 재시도하지 않는다. 중단 시 스케줄과 워커 발송 설정을 끄고 대기·진행 중인 건을 확인한다. 시작된 외부 전송을 취소할 수는 없다.
 - 매일 `delHotdealJob`이 15일이 지난 예약 이력과 마지막 관측 후 15일이 지난 미참조 항목을 정리한다. 15일이 지난 새 채널 요약 중 예약 근거가 있고 처리가 끝난 Outbox 행만 이때 함께 정리한다. 미확인 건과 다른 종류의 Outbox, 이전 `HOT_DEAL` 데이터는 유지한다.
@@ -137,7 +139,7 @@ FROM MATTERMOST_OUTBOX WHERE category LIKE 'hotdeal%' GROUP BY category, state;
 
 Grafana의 **배치 실행 → 핫딜시트 수집·발송**에서 요청, 워커 종료, 공급처 결과, 새로 저장한 행과 메시지 상태를 따로 확인한다. `hotdeal_feed`의 `observed`는 재관측을 포함하고 `added`는 이번 트랜잭션에서 처음 저장한 공급처·글 키 수다. `hotdeal_site`는 출처별 관측량과 지연을 보여 준다. `RESOLVED` 이벤트는 미확인에서 검증한 출처로 옮긴 수를 쌍으로 기록한다. 선택 기간에 최초 저장 시각(`first_ms`)과 보완 시점이 모두 포함될 때만 상단 집계에 반영된다. 5분 그래프는 최초 저장 당시의 출처를 유지한다. 서로 다른 공급처에서 수집한 같은 상품이 별도 행에 들어갈 수 있다.
 
-`hotdeal_digest`는 요약 상품 수(`selected`), 중복으로 제외한 수(`duplicates`), 썸네일 포함 수(`images`)를, `hotdeal_retention`은 정리 대상과 삭제·보호·실패를 기록한다. `hotdeal_delivery`는 메시지 묶음의 예약·전송 확인·발송 보류를 기록한다. 중단된 전송의 일괄 임대 만료 등 최종 상태는 `MATTERMOST_OUTBOX`로 대조한다. 대시보드 이벤트에는 제품명, URL, 키워드, 수신자 정보, 커서 값을 남기지 않는다.
+`hotdeal_dm`은 발송 회차의 설정, 수신자별 조건 일치 및 예약 상품 수를, `hotdeal_duplicate`는 채널 중복 제외 사유와 비교한 두 DB 항목 번호를 기록한다. `hotdeal_digest`는 요약 상품 수(`selected`), 중복으로 제외한 수(`duplicates`), 썸네일 포함 수(`images`)를, `hotdeal_retention`은 정리 대상과 삭제·보호·실패를 기록한다. `hotdeal_delivery`는 메시지 묶음의 예약·전송 확인·발송 보류를 기록한다. 중단된 전송의 일괄 임대 만료 등 최종 상태는 `MATTERMOST_OUTBOX`로 대조한다. 대시보드 이벤트에는 제품명, URL, 키워드, 수신자 정보, 커서 값을 남기지 않는다.
 
 ## 검증
 

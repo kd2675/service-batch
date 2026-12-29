@@ -151,11 +151,11 @@ public class HotdealCommands {
 
     private boolean ready(boolean dm) {
         var outbox = outboxes.getIfAvailable();
-        return settings.canPublish(dm) && outbox != null && (!dm || outbox.isShared());
+        return settings.canPublish(dm) && outbox != null;
     }
 
     private String dmStatus() {
-        return ready(true) ? "자동 DM 예약 가능 · 실제 발송은 스케줄에 따릅니다."
+        return ready(true) ? "자동 DM 예약 가능 · 신규 핫딜 중 등록 조건에 맞는 글을 5분마다 중복 없이 보냅니다."
                 : "자동 DM은 꺼져 있습니다. 키워드 등록만으로 알림이 발송되지는 않습니다.";
     }
 }

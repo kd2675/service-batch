@@ -3,6 +3,7 @@ package com.service.batch.cron.writer;
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
 import com.service.batch.hotdeal.HotdealDigest;
+import com.service.batch.hotdeal.HotdealDm;
 import com.service.batch.hotdeal.HotdealEvents;
 import com.service.batch.hotdeal.HotdealSettings;
 import com.service.batch.utils.MattermostResetBlockedException;
@@ -32,7 +33,8 @@ import java.util.UUID;
 
 @Slf4j
 @Component
-@ConditionalOnExpression("${batch.dispatch.enabled:false} or (${batch.hotdeal.enabled:false} and ${batch.hotdeal.channel-enabled:false})")
+@ConditionalOnExpression("${batch.dispatch.enabled:false} or (${batch.hotdeal.enabled:false} and "
+        + "(${batch.hotdeal.channel-enabled:false} or ${batch.hotdeal.dm-enabled:false}))")
 public class MattermostOutbox implements HealthIndicator {
     private final DataSource transactionalDataSource;
     private final JdbcTemplate jdbc;
@@ -76,6 +78,14 @@ public class MattermostOutbox implements HealthIndicator {
         return insert(UUID.randomUUID().toString(), channel, category, message);
     }
 
+    public String enqueueHotdealDm(String channel, boolean fallback, String message) {
+        if (HotdealDm.recipient(channel).isEmpty() || (!shared && !hotdeal.canPublish(true))) {
+            throw new IllegalStateException("Invalid hotdeal DM destination or disabled outbox");
+        }
+        return insert(UUID.randomUUID().toString(), channel,
+                fallback ? HotdealDm.FALLBACK : HotdealDm.PRIMARY, message);
+    }
+
     public String enqueueDigest(LocalDateTime now, boolean fallback, String message) {
         return enqueueDigest(now, 0, fallback, message);
     }
@@ -100,8 +110,15 @@ public class MattermostOutbox implements HealthIndicator {
 
     @Scheduled(fixedDelayString = "#{${batch.dispatch.enabled:false} ? ${batch.dispatch.mattermost-poll-ms:2000} : 15000}")
     void sendNext() {
-        // A channel-only worker must never claim, expire or block unrelated messages.
-        String scope = shared ? "" : " AND " + HotdealDigest.FILTER;
+        // Isolated workers must never claim, expire or block other batches or disabled destinations.
+        String scope = "";
+        if (!shared) {
+            boolean channel = hotdeal.canPublish(false);
+            boolean dm = hotdeal.canPublish(true);
+            if (!channel && !dm) return;
+            scope = channel && dm ? " AND (" + HotdealDigest.FILTER + " OR " + HotdealDm.FILTER + ")"
+                    : " AND " + (dm ? HotdealDm.FILTER : HotdealDigest.FILTER);
+        }
         int expired = jdbc.update("""
                 UPDATE MATTERMOST_OUTBOX SET state = 'REVIEW', lease_until = NULL
                 WHERE state = 'SENDING' AND lease_until < CURRENT_TIMESTAMP(6)
@@ -131,8 +148,8 @@ public class MattermostOutbox implements HealthIndicator {
     private boolean claim(Delivery delivery) {
         boolean legacyHotdeal = "hotdeal".equals(delivery.category());
         if (legacyHotdeal || delivery.category().startsWith("hotdeal-")) {
-            boolean dm = "hotdeal-feed-dm".equals(delivery.category()) || "hotdeal-fallback-dm".equals(delivery.category());
-            boolean validTarget = dm ? shared && !HotdealDigest.CHANNEL.equals(delivery.channel())
+            boolean dm = HotdealDm.matches(delivery.category());
+            boolean validTarget = dm ? HotdealDm.recipient(delivery.channel()).isPresent()
                     : HotdealDigest.matches(delivery.category()) && HotdealDigest.CHANNEL.equals(delivery.channel());
             boolean paused = !validTarget || !hotdeal.canPublish(dm)
                     || delivery.category().startsWith("hotdeal-fallback") && !hotdeal.isPublishFallback();
@@ -177,9 +194,12 @@ public class MattermostOutbox implements HealthIndicator {
 
     private void send(Delivery delivery) {
         try {
-            String postId = confirmedPostId(HotdealDigest.matches(delivery.category())
-                    ? mattermost.sendHotdealChannel(delivery.message())
-                    : mattermost.send(delivery.message(), delivery.channel()));
+            var response = switch (delivery.category()) {
+                case HotdealDigest.PRIMARY, HotdealDigest.FALLBACK -> mattermost.sendHotdealChannel(delivery.message());
+                case HotdealDm.PRIMARY, HotdealDm.FALLBACK -> mattermost.sendHotdealDirect(delivery.message(), delivery.channel());
+                default -> mattermost.send(delivery.message(), delivery.channel());
+            };
+            String postId = confirmedPostId(response);
             transaction.executeWithoutResult(status -> {
                 int updated = jdbc.update("""
                         UPDATE MATTERMOST_OUTBOX SET state = 'SENT', post_id = ?, lease_until = NULL

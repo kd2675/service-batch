@@ -7,6 +7,11 @@ record UjuOrigin(String site, String url) {
     static final String GOLD_BOX = "COUPANG_GOLD";
     static final String GOLD_BOX_LABEL = "쿠팡 골드박스";
 
+    String postKey() {
+        var board = DealSource.fromSlug(site);
+        return board == null ? null : site + ":" + board.id(url);
+    }
+
     static UjuOrigin verified(String label, String href) {
         var origin = fromUrl(href);
         return origin != null && Deal.origin(origin.site()).equals(label.strip()) ? origin : null;

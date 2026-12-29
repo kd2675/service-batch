@@ -52,6 +52,17 @@ public final class HotdealEvents {
                 selected, duplicates, images));
     }
 
+    static void duplicates(List<HotdealStore.Duplicate> skipped) {
+        afterCommit(() -> skipped.stream().filter(row -> !row.dm()).forEach(row ->
+                EVENTS.info("event=hotdeal_duplicate job=sendHotdealJob result={} item={} matched={}",
+                        row.reason(), row.id(), row.matched())));
+    }
+
+    static void dm(boolean enabled, int matches, int selected) {
+        afterCommit(() -> EVENTS.info("event=hotdeal_dm job=sendHotdealJob result=CHECKED enabled={} matched={} selected={}",
+                enabled ? 1 : 0, matches, selected));
+    }
+
     static void retention(String result, int count) {
         EVENTS.info("event=hotdeal_retention job=delSentHotdealJob result={} posts={}", result, count);
     }

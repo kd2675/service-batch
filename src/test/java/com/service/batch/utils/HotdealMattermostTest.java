@@ -72,6 +72,43 @@ class HotdealMattermostTest {
     }
 
     @Test
+    void privateHotdealMustMatchTheRegisteredRecipientAndReadBackTheExactPost() {
+        var member = MemberEnum.values()[0];
+        String dm = member.getDirectChannelId();
+        var body = post().put("channel_id", dm);
+        bot();
+        server.expect(requestTo(endsWith("/channels/" + dm))).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(JSON.createObjectNode().put("id", dm).put("type", "D")
+                        .put("delete_at", 0).put("name", member.getUserTokenId() + "__" + BOT).toString(),
+                        MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endsWith("/api/v4/posts"))).andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.channel_id").value(dm))
+                .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON).body(body.toString()));
+        server.expect(requestTo(endsWith(POST))).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(body.toString(), MediaType.APPLICATION_JSON));
+        assertThat(api.sendHotdealDirect("digest", dm).getBody().getId()).isEqualTo(ID);
+        server.verify();
+        verifyNoInteractions(reset);
+    }
+
+    @Test
+    void refusesGroupAndMisdirectedPrivateNotificationsBeforeSending() {
+        String dm = MemberEnum.values()[0].getDirectChannelId();
+        for (String type : new String[]{"D", "G"}) {
+            bot();
+            server.expect(requestTo(endsWith("/channels/" + dm)))
+                    .andRespond(withSuccess(JSON.createObjectNode().put("id", dm).put("type", type)
+                            .put("delete_at", 0).put("name", "other__" + BOT).toString(), MediaType.APPLICATION_JSON));
+        }
+        for (String target : new String[]{HotdealDigest.CHANNEL, dm, dm}) {
+            assertThatThrownBy(() -> api.sendHotdealDirect("private", target))
+                    .isInstanceOf(MattermostUnconfirmedException.class);
+        }
+        server.verify();
+        verifyNoInteractions(reset);
+    }
+
+    @Test
     void mismatchedReadbackAndRejectionDoNotTriggerGlobalResetOrASecondPost() {
         bot();
         server.expect(requestTo(endsWith("/api/v4/posts"))).andRespond(withStatus(HttpStatus.CREATED)

@@ -147,9 +147,9 @@ class HotdealStore {
             var origin = UjuOrigin.fromUrl(row.url());
             if (origin == null || !origin.url().equals(row.url())) continue;
             int updated = jdbc.update("""
-                    UPDATE HOTDEAL_ITEM SET source_site=? WHERE id=? AND provider='UJU'
+                    UPDATE HOTDEAL_ITEM SET source_site=?, post_key=? WHERE id=? AND provider='UJU'
                       AND source_site='UJU' AND origin_url=?
-                    """, origin.site(), row.id(), row.url());
+                    """, origin.site(), origin.postKey(), row.id(), row.url());
             if (updated == 1) counts.computeIfAbsent(row.first(), key -> new LinkedHashMap<>())
                     .merge(origin.site(), 1, Integer::sum);
         }
@@ -161,12 +161,12 @@ class HotdealStore {
         // eligible on JSON confirmation. A replay, baseline or delivered row never rearms it.
         boolean sheet = Deal.SHEET.equals(feed);
         boolean rss = feed.endsWith("_RSS");
-        String update = "last_seen_at=?, is_expired=(is_expired OR ?)";
+        String update = "last_seen_at=?, is_expired=(is_expired OR ?), post_key=COALESCE(post_key,?)";
         if (!rss) {
             update += ", title=?, currency=?, price_amount=?, shipping_amount=?, merchant=?, category=?, posted_at=?,"
                     + " thumbnail_url=COALESCE(?,thumbnail_url)";
         }
-        if (Deal.UJU.equals(feed)) update += ", origin_url=COALESCE(origin_url,?)";
+        if (Deal.UJU.equals(feed)) update += ", origin_url=COALESCE(origin_url,?), product_key=COALESCE(product_key,?)";
         if (sheet) {
             update += """
                     , link=CASE WHEN ? THEN ? ELSE link END,
@@ -184,12 +184,15 @@ class HotdealStore {
             var args = new ArrayList<Object>(Arrays.asList(item.provider(), item.key(), item.source(),
                     item.title(), item.link(), item.currency(), item.price(), item.shipping(), item.merchant(), item.category(),
                     item.postedAt(), now, now, publication.fallback(), item.expired(), channel && !wait, dm && !wait,
-                    channel && wait, dm && wait, item.thumbnail(), item.originUrl(), now, item.expired()));
+                    channel && wait, dm && wait, item.thumbnail(), item.originUrl(), item.productKey(), item.postKey(), now, item.expired(), item.postKey()));
             if (!rss) {
                 args.addAll(Arrays.asList(item.title(), item.currency(), item.price(), item.shipping(),
                         item.merchant(), item.category(), item.postedAt(), item.thumbnail()));
             }
-            if (Deal.UJU.equals(feed)) args.add(item.originUrl());
+            if (Deal.UJU.equals(feed)) {
+                args.add(item.originUrl());
+                args.add(item.productKey());
+            }
             if (sheet) args.addAll(List.of(item.hasOriginalLink(), item.link(), fresh, fresh));
             rows.add(args.toArray());
         }
@@ -197,8 +200,8 @@ class HotdealStore {
                 INSERT INTO HOTDEAL_ITEM (provider, external_key, source_site, title, link, currency, price_amount,
                   shipping_amount, merchant, category, posted_at, first_seen_at, last_seen_at,
                   is_fallback, is_expired, channel_pending, dm_pending, channel_on_confirmation, dm_on_confirmation,
-                  thumbnail_url, origin_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  thumbnail_url, origin_url, product_key, post_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                 """ + update, rows);
         var expired = items.stream().filter(Deal::expired)
@@ -213,7 +216,8 @@ class HotdealStore {
     }
 
     record Item(long id, Deal deal, boolean fallback, boolean channel, boolean dm) {}
-    record Sent(String channel, Deal deal) {}
+    record Sent(long id, String channel, Deal deal, boolean exactOnly) {}
+    record Duplicate(long id, long matched, boolean dm, HotdealMatch.Reason reason) {}
 
     List<Deal> search(HotdealQuery query, LocalDateTime now) {
         var sql = new StringBuilder("""
@@ -290,12 +294,26 @@ class HotdealStore {
                 channel, now.minusHours(24), dm, now.minusHours(1), fallback, now);
     }
 
-    List<Sent> recentlyQueued(LocalDateTime now) {
+    List<Sent> recentlyQueued(LocalDateTime now, List<Item> candidates) {
+        // Long-lived identity matches are independent of price. Looser comparisons only use
+        // the channel's 24 h / each DM's 2 h history; older rows must not seed title matches.
+        var keys = candidates.stream().map(item -> item.deal().postKey()).filter(Objects::nonNull).distinct().toList();
+        var args = new ArrayList<Object>(List.of(now.minusHours(2), HotdealDigest.CHANNEL, now.minusHours(24)));
+        String exact = "";
+        if (!keys.isEmpty()) {
+            exact = " OR i.post_key IN (" + String.join(",", java.util.Collections.nCopies(keys.size(), "?")) + ")";
+            args.addAll(keys);
+        }
         return jdbc.query("""
-                SELECT d.channel_id, i.* FROM HOTDEAL_DELIVERY d JOIN HOTDEAL_ITEM i ON i.id=d.item_id
+                SELECT d.channel_id, d.created_at, d.sent_title, d.sent_price, d.sent_currency, d.sent_shipping, d.sent_merchant, i.*
+                FROM HOTDEAL_DELIVERY d JOIN HOTDEAL_ITEM i ON i.id=d.item_id
                 WHERE d.created_at >= ? OR (d.channel_id=? AND d.created_at >= ?)
-                """, (rs, index) -> new Sent(rs.getString("channel_id"), read(rs)),
-                now.minusHours(2), HotdealDigest.CHANNEL, now.minusHours(24));
+                """ + exact, (rs, index) -> {
+                    String channel = rs.getString("channel_id");
+                    var since = now.minusHours(HotdealDigest.CHANNEL.equals(channel) ? 24 : 2);
+                    return new Sent(rs.getLong("id"), channel, sentDeal(rs),
+                            rs.getObject("created_at", LocalDateTime.class).isBefore(since));
+                }, args.toArray());
     }
 
     private static Deal read(ResultSet rs) throws SQLException {
@@ -303,12 +321,35 @@ class HotdealStore {
                 rs.getString("title"), rs.getString("link"), rs.getString("currency"), rs.getBigDecimal("price_amount"),
                 rs.getBigDecimal("shipping_amount"), rs.getString("merchant"), rs.getString("category"),
                 rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"), rs.getString("thumbnail_url"),
-                rs.getString("origin_url"));
+                rs.getString("origin_url"), rs.getString("product_key"));
     }
 
-    void reserved(long id, String channel, String outbox, LocalDateTime now) {
-        jdbc.update("INSERT INTO HOTDEAL_DELIVERY (item_id,channel_id,outbox_id,created_at) VALUES (?,?,?,?)",
-                id, channel, outbox, now);
+    // Keep the actual sent terms stable when the collector edits the current listing.
+    private static Deal sentDeal(ResultSet rs) throws SQLException {
+        Deal live = read(rs);
+        if (rs.getString("sent_title") == null) return live;
+        return new Deal(live.provider(), live.key(), live.source(), rs.getString("sent_title"), live.link(),
+                rs.getString("sent_currency"), rs.getBigDecimal("sent_price"), rs.getBigDecimal("sent_shipping"),
+                rs.getString("sent_merchant"), live.category(), live.postedAt(), live.expired(),
+                live.thumbnail(), live.originUrl(), live.productKey());
+    }
+
+    void reserved(Item item, String channel, String outbox, LocalDateTime now) {
+        Deal deal = item.deal();
+        jdbc.update("""
+                INSERT INTO HOTDEAL_DELIVERY(item_id,channel_id,outbox_id,created_at,
+                  sent_title,sent_currency,sent_price,sent_shipping,sent_merchant) VALUES (?,?,?,?,?,?,?,?,?)
+                """, item.id(), channel, outbox, now, deal.title(), deal.currency(), deal.price(),
+                deal.shipping(), deal.merchant());
+    }
+
+    void duplicates(List<Duplicate> skipped, LocalDateTime now) {
+        if (skipped.isEmpty()) return;
+        jdbc.batchUpdate("""
+                INSERT INTO HOTDEAL_DUPLICATE(item_id,matched_item_id,target,reason,created_at) VALUES (?,?,?,?,?)
+                """, skipped.stream().map(d -> new Object[]{d.id(), d.matched(), d.dm() ? "DM" : "CHANNEL",
+                d.reason().name(), now}).toList());
+        HotdealEvents.duplicates(skipped);
     }
 
     void processed(List<Item> items) {
@@ -373,6 +414,7 @@ class HotdealStore {
                 UPDATE HOTDEAL_ITEM SET dm_pending=FALSE, channel_on_confirmation=FALSE, dm_on_confirmation=FALSE
                 WHERE (dm_pending=TRUE OR channel_on_confirmation=TRUE OR dm_on_confirmation=TRUE) AND posted_at < ?
                 """, now.minusHours(1));
+        jdbc.update("DELETE FROM HOTDEAL_DUPLICATE WHERE created_at < ?", now.minusDays(15));
         jdbc.update("DELETE FROM HOTDEAL_DELIVERY WHERE created_at < ?", now.minusDays(15));
         jdbc.update("DELETE FROM HOTDEAL_ITEM WHERE last_seen_at < ? AND NOT EXISTS " +
                 "(SELECT 1 FROM HOTDEAL_DELIVERY d WHERE d.item_id=HOTDEAL_ITEM.id)", now.minusDays(15));

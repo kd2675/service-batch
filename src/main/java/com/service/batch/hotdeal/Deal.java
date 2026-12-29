@@ -12,7 +12,13 @@ import java.util.regex.Pattern;
 
 record Deal(String provider, String key, String source, String title, String link,
             String currency, BigDecimal price, BigDecimal shipping, String merchant, String category,
-            LocalDateTime postedAt, boolean expired, String thumbnail, String originUrl) {
+            LocalDateTime postedAt, boolean expired, String thumbnail, String originUrl, String productKey) {
+    Deal(String provider, String key, String source, String title, String link, String currency,
+         BigDecimal price, BigDecimal shipping, String merchant, String category, LocalDateTime postedAt,
+         boolean expired, String thumbnail, String originUrl) {
+        this(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired,
+                thumbnail, originUrl, null);
+    }
     Deal(String provider, String key, String source, String title, String link, String currency,
          BigDecimal price, BigDecimal shipping, String merchant, String category, LocalDateTime postedAt, boolean expired) {
         this(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, null, null);
@@ -36,8 +42,7 @@ record Deal(String provider, String key, String source, String title, String lin
             "이상|조건부|회원만|회원\\s*전용|구매\\s*시|구매하면|묶음\\s*시|가입\\s*시|와우\\s*회원|멤버십|회원\\s*무료배송");
     private static final Pattern SHIP_THRESHOLD = Pattern.compile(
             "(?:^|[\\s(/])" + AMOUNT + "\\s*(?:만\\s*)?원\\s*이상\\s*(?:구매\\s*시\\s*)?(?:무료\\s*배송|무배)\\s*\\)?$");
-    private static final Pattern SHIPPING_ALIAS = Pattern.compile("(?:무료배송|배송비무료|무배|(?<=/)무료)(\\)?)$");
-    private static final Pattern FREE_SHIPPING_OFFER = Pattern.compile("\\((" + AMOUNT + ")원?/무료배송\\)$");
+    private static final Pattern SHEET_POST = Pattern.compile("-([a-z]+)-([0-9]{1,19})$");
     private static final Pattern LISTED_PRICE = Pattern.compile(
             "(?:\\s+|\\s*\\()(" + AMOUNT + ")(?:원(?:\\s*(?:무료배송|무배))?|원?\\s*/\\s*(?:무료배송|무료|무배))\\)?$");
     private static final Pattern FREE = Pattern.compile("(?:^|[ (])무료(?:\\s*배포)?\\s*\\)?$");
@@ -141,36 +146,39 @@ record Deal(String provider, String key, String source, String title, String lin
         return new BigDecimal(matcher.group(1).replace(",", ""));
     }
 
-    String comparableTitle() {
-        // Keep quantities, options and payment conditions intact.
-        String compact = SPACE.matcher(Normalizer.normalize(title, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)).replaceAll("");
-        if (shipping == null || BigDecimal.ZERO.equals(shipping)) {
-            compact = SHIPPING_ALIAS.matcher(compact).replaceFirst("무료배송$1");
-            Matcher offer = FREE_SHIPPING_OFFER.matcher(compact);
-            if ("KRW".equals(currency) && price != null && offer.find() && price.compareTo(number(offer)) == 0) {
-                compact = compact.substring(0, offer.start()) + "(" + price.toPlainString() + "원/무료배송)";
-            }
-        }
-        return compact;
-    }
-
     String comparableMerchant() {
         String shop = merchant.replace(" ", "").toLowerCase(Locale.ROOT);
         return "지마켓".equals(shop) ? "g마켓" : shop;
     }
 
-    // Use this second comparison only for identical known KRW prices. Leave conditions, models and sizes intact.
+    // Preserve boundaries: A1 2개 and A 12개 can be different offers.
     String productTitle() {
         String product = Normalizer.normalize(title, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
         Matcher shop = MALL.matcher(product);
         if (shop.find() && !merchant.isBlank()) {
             String label = shop.group(1).replace(" ", "");
             if (label.equals(comparableMerchant()) || label.equals("지마켓") && comparableMerchant().equals("g마켓")
+                    || label.equals("카카오톡딜") && comparableMerchant().equals("카카오")
                     || label.equals("히든")) product = product.substring(shop.end()).strip();
         }
         Matcher offer = LISTED_PRICE.matcher(product);
-        if (offer.find() && price.compareTo(number(offer)) == 0) product = product.substring(0, offer.start());
-        return SPACE.matcher(product.replace(", ", " ")).replaceAll("");
+        if (price != null && "KRW".equals(currency) && offer.find() && price.compareTo(number(offer)) == 0) {
+            product = product.substring(0, offer.start());
+        }
+        return SPACE.matcher(product.replace(", ", " ")).replaceAll(" ").strip();
+    }
+
+    // A slug can identify a post but must never overwrite an actual original URL.
+    String postNumber() {
+        String original = boardId();
+        if (original != null || !SHEET.equals(provider)) return original;
+        Matcher suffix = SHEET_POST.matcher(key);
+        return suffix.find() && source.equalsIgnoreCase(suffix.group(1)) ? suffix.group(2) : null;
+    }
+
+    String postKey() {
+        String number = postNumber();
+        return number == null ? null : source + ":" + number;
     }
 
     String boardId() {
@@ -184,17 +192,23 @@ record Deal(String provider, String key, String source, String title, String lin
     }
 
     Deal asExpired() {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail, originUrl);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail, originUrl, productKey);
     }
 
     Deal withThumbnail(String url) {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url, originUrl);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url, originUrl, productKey);
     }
 
     Deal withOrigin(UjuOrigin origin) {
         if (!UJU.equals(provider) || origin == null) return this;
         return new Deal(provider, key, origin.site(), title, link, currency, price, shipping, merchant,
-                category, postedAt, expired, thumbnail, origin.url());
+                category, postedAt, expired, thumbnail, origin.url(), productKey);
+    }
+
+    Deal withProduct(String product) {
+        if (product == null) return this;
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category,
+                postedAt, expired, thumbnail, originUrl, product);
     }
 
     boolean fresh(LocalDateTime now) {
