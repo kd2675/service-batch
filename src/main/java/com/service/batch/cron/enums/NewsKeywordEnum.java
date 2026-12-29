@@ -31,7 +31,7 @@ public enum NewsKeywordEnum {
     private String value;
 
     public static EnumSet<NewsKeywordEnum> getNaverCollectionKeywords() {
-        return EnumSet.complementOf(EnumSet.of(NEWS_KEYWORD_5, NEWS_KEYWORD_10, NEWS_KEYWORD_14));
+        return EnumSet.of(NEWS_KEYWORD_0, NEWS_KEYWORD_7, NEWS_KEYWORD_8, NEWS_KEYWORD_9, NEWS_KEYWORD_12);
     }
 
     public static List<String> getNewsKeywordValue() {

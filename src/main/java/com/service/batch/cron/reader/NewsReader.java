@@ -1,13 +1,12 @@
 package com.service.batch.cron.reader;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.service.batch.cron.enums.NewsKeywordEnum;
+import com.service.batch.cron.reader.NaverNewsBudget.Slot;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.NewsREP;
 import com.service.batch.service.news.api.vo.NaverNewsApiItemVO;
-import com.service.batch.service.news.api.vo.NaverNewsApiVO;
 import com.service.batch.utils.NaverApiUtil;
+import com.service.batch.utils.NaverApiUtil.Sort;
 import jakarta.persistence.EntityManagerFactory;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,7 +19,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.ResponseEntity;
 
 import java.time.ZoneId;
 import java.time.LocalDateTime;
@@ -29,12 +27,14 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 
+import static com.service.batch.utils.NaverApiUtil.LAST_START;
+import static com.service.batch.utils.NaverApiUtil.PAGE_SIZE;
+
 @Slf4j
 @RequiredArgsConstructor
 @Configuration
 public class NewsReader {
-    private static final int PAGE_SIZE = 100;
-    private static final int NAVER_MAX_RESULTS = 1000;
+    private static final int EXTRA_PAGES = (LAST_START - 1) / PAGE_SIZE;
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     public static final String FIND_NAVER_NEWS_API = "findNaverNewsApi";
     public static final String FIND_TOP_15_NEWS = "findTop15News";
@@ -44,33 +44,40 @@ public class NewsReader {
 
     private final NewsREP newsREP;
     private final NaverApiUtil naverApiUtil;
+    private final NaverNewsBudget naverBudget;
 
     @Bean(name = FIND_NAVER_NEWS_API, destroyMethod = "")
     @StepScope
     public ListItemReader<NaverNewsApiItemVO> findNaverNewsApi(
             @Value("#{stepExecution}") StepExecution step, ObjectProvider<NewsCollectionCheckpoint> checkpoints) {
-        NewsCollectionCheckpoint checkpoint = checkpoints.getIfAvailable();
-        LocalDateTime to = LocalDateTime.now(SEOUL).minusMinutes(5);
-        LocalDateTime from = to.minusMinutes(15);
-        if (checkpoint != null) {
-            var previous = checkpoint.lastNaverCutoff();
-            if (previous.isPresent()) {
-                LocalDateTime resume = previous.get().minusMinutes(2);
-                if (resume.isBefore(to.minusHours(1))) {
-                    log.warn("Naver news scan checkpoint is older than the one-hour catch-up window: {}", previous.get());
-                    resume = to.minusHours(1);
-                }
-                if (resume.isBefore(to)) {
-                    from = resume;
-                }
-            }
-        }
         step.getExecutionContext().remove(NewsCollectionCheckpoint.NAVER_UNTIL);
-        NaverScan scan = collectNaverNews(from, to);
+        LocalDateTime now = LocalDateTime.now(SEOUL);
+        LocalDateTime scheduled = step.getJobParameters().getLocalDateTime("scheduled.at", now);
+        var claimed = naverBudget.claim(scheduled, now);
+        if (claimed.isEmpty()) {
+            return new ListItemReader<>(List.of());
+        }
+
+        Slot slot = claimed.get();
+        LocalDateTime from = scanStart(slot, now, checkpoints.getIfAvailable());
+        NaverScan scan = collectNaverNews(slot, from, now);
         if (scan.complete()) {
-            step.getExecutionContext().putString(NewsCollectionCheckpoint.NAVER_UNTIL, to.toString());
+            step.getExecutionContext().putString(NewsCollectionCheckpoint.NAVER_UNTIL, now.toString());
         }
         return new ListItemReader<>(scan.items());
+    }
+
+    LocalDateTime scanStart(Slot slot, LocalDateTime to, NewsCollectionCheckpoint checkpoint) {
+        // Relevance pages can surface late and give no contiguous time watermark.
+        if (slot.sort() == Sort.SIM) return to.minusHours(1);
+        if (checkpoint != null) {
+            var previous = checkpoint.lastNaverCutoff();
+            if (previous.isPresent() && previous.get().isBefore(to)) {
+                LocalDateTime resume = previous.get().minusMinutes(2);
+                return resume.isBefore(to.minusHours(1)) ? to.minusHours(1) : resume;
+            }
+        }
+        return to.minusMinutes(15);
     }
 
     @Bean(name = FIND_TOP_15_NEWS, destroyMethod = "")
@@ -109,46 +116,73 @@ public class NewsReader {
         );
     }
 
-    NaverScan collectNaverNews(LocalDateTime from, LocalDateTime to) {
+    private record Page(NewsKeywordEnum keyword, int number) {
+        int start(Slot slot) {
+            if (number == 0) return 1;
+            // Cover all lower relevance pages in nine slots instead of repeating page two all day.
+            int index = slot.sort() == Sort.SIM ? 1 + (slot.index() + number - 1) % EXTRA_PAGES : number;
+            return 1 + index * PAGE_SIZE;
+        }
+    }
+
+    NaverScan collectNaverNews(Slot slot, LocalDateTime from, LocalDateTime to) {
         Map<String, NaverNewsApiItemVO> articles = new LinkedHashMap<>();
-        boolean complete = true;
+        List<Page> pages = new ArrayList<>();
+        NewsKeywordEnum.getNaverCollectionKeywords().forEach(keyword -> pages.add(new Page(keyword, 0)));
+        boolean complete = slot.sort() == Sort.DATE;
+        int calls = 0;
 
-        for (NewsKeywordEnum keyword : NewsKeywordEnum.getNaverCollectionKeywords()) {
-            String s = keyword.getValue();
-
-            boolean reachedWindowStart = false;
-            for (int start = 1; start <= NAVER_MAX_RESULTS; start += PAGE_SIZE) {
-                List<NaverNewsApiItemVO> items = getItems(s, start);
-                boolean olderArticle = false;
-                for (NaverNewsApiItemVO item : items) {
-                    LocalDateTime published;
-                    try {
-                        published = naverPublicationTime(item.getPubDate());
-                    } catch (DateTimeParseException e) {
-                        log.warn("Skipping Naver article with invalid publication date: keyword={}", s);
-                        continue;
-                    }
-                    olderArticle |= published.isBefore(from);
-                    if (StringUtils.isNotBlank(item.getLink()) && !published.isBefore(from) && published.isBefore(to)) {
-                        item.setCategory(s);
-                        articles.putIfAbsent(item.getLink(), item);
-                    }
+        // Every keyword gets its first page before any keyword gets another.
+        while (!pages.isEmpty()) {
+            if (calls == NaverNewsBudget.BASE_PER_SLOT) {
+                // Keep the 6th and 7th extra calls from always going to the first two keywords.
+                Collections.rotate(pages, -slot.extraOffset());
+            }
+            Page page = pages.removeFirst();
+            if (!naverBudget.reserve(slot, page.number() == 0, LocalDateTime.now(SEOUL))) {
+                complete = false;
+                break;
+            }
+            String keyword = page.keyword().getValue();
+            List<NaverNewsApiItemVO> items = naverApiUtil.news(keyword, page.start(slot), slot.sort());
+            calls++;
+            LocalDateTime lastPublished = null;
+            for (NaverNewsApiItemVO item : items) {
+                try {
+                    lastPublished = naverPublicationTime(item.getPubDate());
+                } catch (DateTimeParseException e) {
+                    lastPublished = null;
+                    log.warn("Skipping Naver article with invalid publication date: keyword={}", keyword);
+                    continue;
                 }
-                if (items.size() < PAGE_SIZE || olderArticle) {
-                    reachedWindowStart = true;
-                    break;
+                if (StringUtils.isBlank(item.getLink()) || lastPublished.isBefore(from) || !lastPublished.isBefore(to)) {
+                    continue;
+                }
+                item.setCategory(keyword);
+                if (page.keyword() == NewsKeywordEnum.NEWS_KEYWORD_0) {
+                    articles.put(item.getLink(), item);
+                } else {
+                    articles.putIfAbsent(item.getLink(), item);
                 }
             }
-            if (!reachedWindowStart) {
+            if (items.size() < PAGE_SIZE || (slot.sort() == Sort.DATE
+                    && lastPublished != null && lastPublished.isBefore(from))) {
+                continue;
+            }
+            if (page.number() < EXTRA_PAGES) {
+                pages.addLast(new Page(page.keyword(), page.number() + 1));
+            } else {
                 complete = false;
-                log.warn("Naver result limit reached before covering the scan window: keyword={}", s);
             }
         }
+
         Set<String> newLinks = findNewLinks(articles.keySet());
-        List<NaverNewsApiItemVO> news = new ArrayList<>(articles.values().stream()
+        List<NaverNewsApiItemVO> news = articles.values().stream()
                 .filter(item -> newLinks.contains(item.getLink()))
-                .toList());
-        Collections.sort(news);
+                .sorted(Comparator.comparing(item -> naverPublicationTime(item.getPubDate())))
+                .toList();
+        log.info("Naver news slot={} sort={} calls={} unique={} new={} windowCovered={}",
+                slot.start(), slot.sort(), calls, articles.size(), news.size(), complete);
         return new NaverScan(news, complete);
     }
 
@@ -170,22 +204,5 @@ public class NewsReader {
             newLinks.removeAll(newsREP.findExistingLinks(candidates.subList(offset, Math.min(offset + 500, candidates.size()))));
         }
         return newLinks;
-    }
-
-    private List<NaverNewsApiItemVO> getItems(String query, int start) {
-        try {
-            ResponseEntity conn = naverApiUtil.conn("news", query, 100, start, "date");
-            String body = (String) conn.getBody();
-
-            ObjectMapper objectMapper = new ObjectMapper();
-            NaverNewsApiVO naverNewsApiVO = objectMapper.readValue(body, NaverNewsApiVO.class);
-
-            if (!conn.getStatusCode().is2xxSuccessful() || naverNewsApiVO == null || naverNewsApiVO.getItems() == null) {
-                throw new IllegalStateException("Naver news response did not contain a result list");
-            }
-            return naverNewsApiVO.getItems();
-        } catch (JsonProcessingException | IllegalArgumentException e) {
-            throw new IllegalStateException("Invalid Naver news response", e);
-        }
     }
 }

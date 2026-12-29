@@ -47,6 +47,7 @@
 - `DB_USERNAME`과 `DB_PASSWORD`는 로컬 및 Config Server의 service-batch 데이터소스에서 사용합니다. 운영과 백업 환경에 먼저 등록하고 Config Server 변경을 반영합니다.
 - `INTERNAL_AUTH_HEADER_VALUE`는 게이트웨이가 워커에 전달하는 Auth-header 값과 일치해야 합니다. 비어 있으면 인증이 필요한 요청은 401로 거절됩니다.
 - `NAVER_API_CLIENT_ID`와 `NAVER_API_CLIENT_SECRET`이 없으면 네이버 뉴스 수집을 수행할 수 없습니다.
+- 네이버 뉴스 수집은 공용 `BATCH` DB에 [호출 횟수 기록용 DDL](src/main/resources/db/ddl/naver_news_slot.sql)을 먼저 적용합니다. [실행 시간과 호출 예산](docs/distributed-dispatch.md#네이버-뉴스와-해외-rss)을 참고하세요.
 - `MATTERMOST_BOT_OUTGOING_WEBHOOK_TOKEN`과 `MATTERMOST_BOB_OUTGOING_WEBHOOK_TOKEN`은 각각의 수신 웹훅 인증에 사용합니다. 발송용 시스템 봇 토큰과 별개입니다.
 
 설정 변경은 컨테이너 재생성 시 적용됩니다. 배포 전 `bash deploy/check-credentials.sh`로 필수 항목을 확인합니다. 이 검사는 값의 유효성이나 외부 서비스의 접속 성공 여부를 확인하지 않습니다.
