@@ -163,13 +163,13 @@ public class HotdealNotifications {
 
     private static MattermostTable table(boolean dm) {
         return new MattermostTable(center(dm ? "키워드" : "시각"), left("상품"), right("가격"), right("배송비"),
-                center("판매처"), center("출처"));
+                center("판매처"), center("원장 API"), center("출처"));
     }
 
     private static void append(MattermostTable table, Deal deal, String first) {
         table.row(first, link(deal.title(), deal.link()), amount(deal.price(), deal.currency()),
                 BigDecimal.ZERO.equals(deal.shipping()) ? "무료" : amount(deal.shipping(), deal.currency()),
-                deal.merchant(), deal.site());
+                deal.merchant(), Deal.ledger(deal.provider()), deal.site());
     }
 
     private static String amount(BigDecimal value, String currency) {

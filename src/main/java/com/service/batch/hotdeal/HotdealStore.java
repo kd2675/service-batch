@@ -185,9 +185,19 @@ class HotdealStore {
         args.add(now.minusDays(7));
         args.add(now);
         for (String term : query.terms()) {
-            // LOCATE keeps wildcards such as '%' and '_' literal, also on the binary MySQL collation.
-            sql.append(" AND (LOCATE(?,LOWER(title))>0 OR LOWER(merchant)=? OR LOWER(category)=? OR source_site=?)");
-            args.addAll(List.of(term, term, term, HotdealQuery.source(term)));
+            String provider = HotdealQuery.provider(term);
+            String source = HotdealQuery.source(term);
+            if (!provider.isEmpty()) {
+                sql.append(" AND provider=?");
+                args.add(provider);
+            } else if (!source.isEmpty()) {
+                sql.append(" AND source_site=?");
+                args.add(source);
+            } else {
+                // LOCATE keeps wildcards such as '%' and '_' literal, also on the binary MySQL collation.
+                sql.append(" AND (LOCATE(?,LOWER(title))>0 OR LOWER(merchant)=? OR LOWER(category)=?)");
+                args.addAll(List.of(term, term, term));
+            }
         }
         sql.append(" ORDER BY posted_at DESC, id DESC LIMIT ? OFFSET ?");
         args.add(query.size() + 1);
@@ -206,6 +216,17 @@ class HotdealStore {
                 """, (rs, index) -> new Feed(rs.getString(1), rs.getString(2),
                 rs.getObject(3, LocalDateTime.class), rs.getObject(4, LocalDateTime.class),
                 rs.getObject(5, LocalDateTime.class), rs.getString(6)));
+    }
+
+    record Origin(String provider, String source, int added) {}
+
+    List<Origin> origins(LocalDateTime now) {
+        var since = now.minusHours(24);
+        return jdbc.query("""
+                SELECT provider, source_site, COUNT(*) FROM HOTDEAL_ITEM
+                WHERE last_seen_at >= ? AND first_seen_at BETWEEN ? AND ?
+                GROUP BY provider, source_site ORDER BY provider, COUNT(*) DESC, source_site
+                """, (rs, index) -> new Origin(rs.getString(1), rs.getString(2), rs.getInt(3)), since, since, now);
     }
 
     int gapCount() {

@@ -112,7 +112,7 @@ class HotdealCommandsTest {
                 "USD", new BigDecimal("29.95"), BigDecimal.ZERO, "몰", "", NOW, false);
         when(store.search(eq(new HotdealQuery(List.of(), 0, 5)), any())).thenReturn(Collections.nCopies(6, deal));
         var reply = publicReply("$핫딜");
-        assertThat(reply).contains("페이지 0", "다음 페이지 번호 1", "29.95 USD", "무료", "클리앙", "13:50")
+        assertThat(reply).contains("페이지 0", "다음 페이지 번호 1", "29.95 USD", "무료", "원장 API | 출처", "핫딜시트 | 클리앙", "13:50")
                 .doesNotContain("@all").contains("제품 ｜ ＠all");
         assertThat(reply.lines().filter(line -> line.contains("https://hotdealsheet.com/deal/k"))).hasSize(5);
         verifyNoInteractions(rules);
@@ -152,9 +152,12 @@ class HotdealCommandsTest {
                 new HotdealStore.Feed("UJU", "THROTTLED", NOW, null, NOW.plusHours(1), ""),
                 new HotdealStore.Feed("PPOMPPU", "DENIED", NOW, null, null, "")));
         when(store.gapCount()).thenReturn(2);
+        when(store.origins(any())).thenReturn(List.of(new HotdealStore.Origin("SHEET","PPOMPPU", 4),
+                new HotdealStore.Origin("UJU","UJU", 2), new HotdealStore.Origin("RULIWEB","RULIWEB", 1)));
         settings.setDmEnabled(true);
         assertThat(publicReply("$핫딜상태")).contains("부분 수집", "13:40", "루리웹, 클리앙", "호출 제한",
-                "14:50 이후 재시도", "접근 제한", "미완료 페이지 구간 2개", "자동 DM은 꺼져");
+                "14:50 이후 재시도", "접근 제한", "미완료 페이지 구간 2개", "자동 DM은 꺼져", "핫딜시트 | 뽐뿌 | 4건", "우주딜 | 미확인 | 2건",
+                "직접 수집 | 루리웹 | 1건");
     }
 
     @Test

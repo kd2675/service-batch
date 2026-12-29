@@ -70,6 +70,7 @@ public enum WebhookEnum {
             "$핫딜", "최근 7일 수집분 검색 · 종료 표시 제외",
             example("", "최신 5건 · 이전 API 별칭도 수집 DB에서 조회"),
             example("아이폰 17", "상품명, 판매처, 분류 또는 출처로 검색"),
+            example("핫딜시트,뽐뿌", "원장 API와 원 게시판을 함께 검색"),
             example("뽐뿌,SSD 0 10", "쉼표 조건 최대 8개 모두 일치 · 첫 페이지 0, 페이지당 1~10건"),
             example("\"아이폰 17\" 1 5", "두 번째 페이지 · 상위 100건까지 조회")),
     COMMAND_605(605L, Category.HOTDEALS, "$hotdealStatus", "$hst", List.of("$ㅗㄴㅅ"), "$핫딜상태",

@@ -94,6 +94,29 @@ class HotdealPipelineTest {
     }
 
     @Test
+    void providerAndOriginalBoardAreSeparateDimensionsForSearchMatchingAndCounts() {
+        var sheet = searchDeal("k", "제품", NOW, false);
+        var direct = Deal.fromTitle("PPOMPPU", "direct", "PPOMPPU", "핫딜시트와 동명인 제품",
+                "https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&no=5", "", NOW);
+        var uju = Deal.fromTitle("UJU", "offer", "UJU", "뽐뿌 표시가 있는 상품", "https://ujudeal.com/deal/1", "", NOW);
+        var watch = new HotdealStore.Publication(false, false, false, false);
+        for (var item : List.of(sheet, direct, uju)) {
+            store.snapshot(item.provider(), List.of(item), NOW, HotdealStore.State.NEW, watch, null);
+        }
+        var query = HotdealQuery.parse("핫딜시트,뽐뿌", false);
+        assertThat(store.search(query, NOW)).containsExactly(sheet);
+        assertThat(HotdealQuery.matches(sheet, query.terms())).isTrue();
+        assertThat(HotdealQuery.matches(direct, query.terms())).isFalse();
+        assertThat(store.search(HotdealQuery.parse("우주딜", false), NOW)).containsExactly(uju);
+        assertThat(store.search(HotdealQuery.parse("뽐뿌", false), NOW)).containsExactlyInAnyOrder(sheet, direct);
+        assertThat(HotdealQuery.matches(uju, List.of("뽐뿌"))).isFalse();
+        assertThat(store.origins(NOW)).hasSize(3);
+        assertThat(store.origins(NOW.plusDays(1).plusSeconds(1))).isEmpty();
+        assertThat(HotdealNotifications.results(List.of(sheet,direct,uju)))
+                .contains("핫딜시트 | 뽐뿌", "직접 수집 | 뽐뿌", "우주딜 | 미확인").doesNotContain("우주딜 | 우주딜");
+    }
+
+    @Test
     void alertAndSearchShareAllConditionsAndAnInvalidLegacyRuleCannotMatchEverything() throws Exception {
         settings.setDmEnabled(true);
         subscribe("뽐뿌,ssd", ",");
@@ -191,7 +214,7 @@ class HotdealPipelineTest {
         assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
         assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(2);
         assertThat(jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class)).allSatisfy(message ->
-                assertThat(message).contains("101", "미상", "상품", "무료", "＠channel").doesNotContain("900","@channel"));
+                assertThat(message).contains("101", "미상", "상품", "무료", "＠channel", "원장 API | 출처", "핫딜시트 | 뽐뿌").doesNotContain("900","@channel"));
         verifyNoInteractions(messages);
     }
 

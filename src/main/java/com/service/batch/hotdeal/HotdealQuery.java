@@ -68,8 +68,15 @@ record HotdealQuery(List<String> terms, int page, int size) {
         }
     }
 
+    static String provider(String term) {
+        return switch (term) {
+            case "핫딜시트", "sheet" -> Deal.SHEET;
+            case "우주딜", "uju" -> Deal.UJU;
+            default -> "";
+        };
+    }
+
     static String source(String term) {
-        if (term.equals("우주딜") || term.equals("uju")) return Deal.UJU;
         for (DealSource site : DealSource.values()) {
             if (site.label.equals(term) || site.name().equalsIgnoreCase(term)) return site.name();
         }
@@ -77,9 +84,13 @@ record HotdealQuery(List<String> terms, int page, int size) {
     }
 
     static boolean matches(Deal item, List<String> terms) {
-        return !terms.isEmpty() && terms.stream().allMatch(term ->
-                item.title().toLowerCase(Locale.ROOT).contains(term)
-                        || item.merchant().equalsIgnoreCase(term) || item.category().equalsIgnoreCase(term)
-                        || item.source().equals(source(term)));
+        return !terms.isEmpty() && terms.stream().allMatch(term -> {
+            String ledger = provider(term);
+            if (!ledger.isEmpty()) return item.provider().equals(ledger);
+            String board = source(term);
+            if (!board.isEmpty()) return item.source().equals(board);
+            return item.title().toLowerCase(Locale.ROOT).contains(term)
+                    || item.merchant().equalsIgnoreCase(term) || item.category().equalsIgnoreCase(term);
+        });
     }
 }

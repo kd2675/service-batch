@@ -159,7 +159,21 @@ record Deal(String provider, String key, String source, String title, String lin
         return !expired && !postedAt.isBefore(now.minusHours(1)) && !postedAt.isAfter(now.plusMinutes(2));
     }
 
+    static String ledger(String provider) {
+        return switch (provider) {
+            case SHEET -> "핫딜시트";
+            case UJU -> "우주딜";
+            default -> "직접 수집";
+        };
+    }
+
+    static String origin(String source) {
+        // UJU identifies the feed. Its price records do not establish an original community.
+        var board = DealSource.fromSlug(source);
+        return board == null ? "미확인" : board.label;
+    }
+
     String site() {
-        return UJU.equals(source) ? "우주딜" : DealSource.valueOf(source).label;
+        return origin(source);
     }
 }

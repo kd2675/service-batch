@@ -112,7 +112,14 @@ public class HotdealCommands {
             table.row(label(feed.name()), result, date(feed.attempt()), date(feed.success()));
         }
         String routes = feeds.isEmpty() ? "아직 수집 기록이 없습니다." : table.render();
+        var origins = store.origins(LocalDateTime.now(Deal.SEOUL));
+        var breakdown = new MattermostTable(MattermostTable.Column.left("원장 API"),
+                MattermostTable.Column.left("출처"), MattermostTable.Column.right("신규 저장"));
+        for (var origin : origins) {
+            breakdown.row(Deal.ledger(origin.provider()), Deal.origin(origin.source()), origin.added() + "건");
+        }
         return "**핫딜 수집 상태** · 한국시간\n\n" + routes
+                + "\n\n**최근 24시간 신규 저장**\n\n" + (origins.isEmpty() ? "신규 저장 내역이 없습니다." : breakdown.render())
                 + "\n\n미완료 페이지 구간 " + store.gapCount() + "개 · 채널 자동 발송 "
                 + (ready(false) ? "예약 가능 · 30분 구간당 요약 1개까지" : "꺼짐")
                 + "\n채널 요약 정리 " + (settings.isRemovePostsEnabled()
