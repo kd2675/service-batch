@@ -124,6 +124,7 @@ class MattermostOutboxTest {
             reserve(jdbc, outbox.enqueueDigest(now.minusMinutes(10), false, "stale digest"), 4, HotdealDigest.CHANNEL, 12);
         });
         jdbc.update("UPDATE MATTERMOST_OUTBOX SET created_at=TIMESTAMPADD(MINUTE,-10,CURRENT_TIMESTAMP) WHERE message='stale digest'");
+        jdbc.update("UPDATE HOTDEAL_ITEM SET first_seen_at=TIMESTAMPADD(HOUR,-25,CURRENT_TIMESTAMP) WHERE id=3");
         jdbc.update("UPDATE HOTDEAL_ITEM SET is_expired=TRUE WHERE id=2");
         outbox.sendNext();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE state='REVIEW'", Integer.class)).isEqualTo(4);

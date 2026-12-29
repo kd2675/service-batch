@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS HOTDEAL_ITEM (
     dm_pending BOOLEAN NOT NULL,
     channel_on_confirmation BOOLEAN NOT NULL DEFAULT FALSE,
     dm_on_confirmation BOOLEAN NOT NULL DEFAULT FALSE,
+    thumbnail_url VARCHAR(1024) NULL,
     UNIQUE KEY uq_hotdeal_post (provider, external_key),
     KEY idx_hotdeal_channel (channel_pending, posted_at),
     KEY idx_hotdeal_dm (dm_pending, posted_at),

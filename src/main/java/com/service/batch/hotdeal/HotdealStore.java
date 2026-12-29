@@ -128,7 +128,8 @@ class HotdealStore {
         boolean rss = feed.endsWith("_RSS");
         String update = "last_seen_at=?, is_expired=(is_expired OR ?)";
         if (!rss) {
-            update += ", title=?, currency=?, price_amount=?, shipping_amount=?, merchant=?, category=?, posted_at=?";
+            update += ", title=?, currency=?, price_amount=?, shipping_amount=?, merchant=?, category=?, posted_at=?,"
+                    + " thumbnail_url=COALESCE(?,thumbnail_url)";
         }
         if (sheet) {
             update += """
@@ -141,16 +142,16 @@ class HotdealStore {
         var rows = new ArrayList<Object[]>(items.size());
         for (Deal item : items) {
             boolean fresh = item.fresh(now);
-            boolean channel = fresh && publication.channel();
+            boolean channel = publication.channel() && !item.expired() && (!publication.waitForJson() || fresh);
             boolean dm = fresh && publication.dm();
             boolean wait = publication.waitForJson();
             var args = new ArrayList<Object>(Arrays.asList(item.provider(), item.key(), item.source(),
                     item.title(), item.link(), item.currency(), item.price(), item.shipping(), item.merchant(), item.category(),
                     item.postedAt(), now, now, publication.fallback(), item.expired(), channel && !wait, dm && !wait,
-                    channel && wait, dm && wait, now, item.expired()));
+                    channel && wait, dm && wait, item.thumbnail(), now, item.expired()));
             if (!rss) {
                 args.addAll(Arrays.asList(item.title(), item.currency(), item.price(), item.shipping(),
-                        item.merchant(), item.category(), item.postedAt()));
+                        item.merchant(), item.category(), item.postedAt(), item.thumbnail()));
             }
             if (sheet) args.addAll(List.of(item.hasOriginalLink(), item.link(), fresh, fresh));
             rows.add(args.toArray());
@@ -158,8 +159,9 @@ class HotdealStore {
         jdbc.batchUpdate("""
                 INSERT INTO HOTDEAL_ITEM (provider, external_key, source_site, title, link, currency, price_amount,
                   shipping_amount, merchant, category, posted_at, first_seen_at, last_seen_at,
-                  is_fallback, is_expired, channel_pending, dm_pending, channel_on_confirmation, dm_on_confirmation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  is_fallback, is_expired, channel_pending, dm_pending, channel_on_confirmation, dm_on_confirmation,
+                  thumbnail_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                 """ + update, rows);
         var expired = items.stream().filter(Deal::expired)
@@ -240,27 +242,30 @@ class HotdealStore {
 
     List<Item> pending(LocalDateTime now, boolean channel, boolean dm, boolean fallback) {
         return jdbc.query("""
-                SELECT * FROM HOTDEAL_ITEM WHERE ((channel_pending=TRUE AND ?) OR (dm_pending=TRUE AND ?))
-                  AND (is_fallback=FALSE OR ?) AND is_expired=FALSE
-                  AND posted_at >= ? AND posted_at <= ?
-                ORDER BY posted_at DESC, id DESC LIMIT 300 FOR UPDATE
+                SELECT * FROM HOTDEAL_ITEM
+                WHERE ((channel_pending=TRUE AND ? AND first_seen_at >= ?) OR (dm_pending=TRUE AND ? AND posted_at >= ?))
+                  AND (is_fallback=FALSE OR ?) AND is_expired=FALSE AND posted_at <= ?
+                ORDER BY posted_at DESC, id DESC FOR UPDATE
                 """, (rs, index) -> new Item(rs.getLong("id"), read(rs), rs.getBoolean("is_fallback"),
-                rs.getBoolean("channel_pending") && channel, rs.getBoolean("dm_pending") && dm),
-                channel, dm, fallback, now.minusHours(1), now);
+                rs.getBoolean("channel_pending") && channel
+                        && !rs.getObject("first_seen_at", LocalDateTime.class).isBefore(now.minusHours(24)),
+                rs.getBoolean("dm_pending") && dm && !rs.getObject("posted_at", LocalDateTime.class).isBefore(now.minusHours(1))),
+                channel, now.minusHours(24), dm, now.minusHours(1), fallback, now);
     }
 
     List<Sent> recentlyQueued(LocalDateTime now) {
         return jdbc.query("""
                 SELECT d.channel_id, i.* FROM HOTDEAL_DELIVERY d JOIN HOTDEAL_ITEM i ON i.id=d.item_id
-                WHERE d.created_at >= ?
-                """, (rs, index) -> new Sent(rs.getString("channel_id"), read(rs)), now.minusHours(2));
+                WHERE d.created_at >= ? OR (d.channel_id=? AND d.created_at >= ?)
+                """, (rs, index) -> new Sent(rs.getString("channel_id"), read(rs)),
+                now.minusHours(2), HotdealDigest.CHANNEL, now.minusHours(24));
     }
 
     private static Deal read(ResultSet rs) throws SQLException {
         return new Deal(rs.getString("provider"), rs.getString("external_key"), rs.getString("source_site"),
                 rs.getString("title"), rs.getString("link"), rs.getString("currency"), rs.getBigDecimal("price_amount"),
                 rs.getBigDecimal("shipping_amount"), rs.getString("merchant"), rs.getString("category"),
-                rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"));
+                rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"), rs.getString("thumbnail_url"));
     }
 
     void reserved(long id, String channel, String outbox, LocalDateTime now) {
@@ -324,10 +329,11 @@ class HotdealStore {
 
     void cleanup(LocalDateTime now) {
         jdbc.update("""
-                UPDATE HOTDEAL_ITEM SET channel_pending=FALSE, dm_pending=FALSE,
-                    channel_on_confirmation=FALSE, dm_on_confirmation=FALSE
-                WHERE (channel_pending=TRUE OR dm_pending=TRUE OR channel_on_confirmation=TRUE OR dm_on_confirmation=TRUE)
-                  AND posted_at < ?
+                UPDATE HOTDEAL_ITEM SET channel_pending=FALSE WHERE channel_pending=TRUE AND first_seen_at < ?
+                """, now.minusHours(24));
+        jdbc.update("""
+                UPDATE HOTDEAL_ITEM SET dm_pending=FALSE, channel_on_confirmation=FALSE, dm_on_confirmation=FALSE
+                WHERE (dm_pending=TRUE OR channel_on_confirmation=TRUE OR dm_on_confirmation=TRUE) AND posted_at < ?
                 """, now.minusHours(1));
         jdbc.update("DELETE FROM HOTDEAL_DELIVERY WHERE created_at < ?", now.minusDays(15));
         jdbc.update("DELETE FROM HOTDEAL_ITEM WHERE last_seen_at < ? AND NOT EXISTS " +

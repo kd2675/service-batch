@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Only channel summaries created by this pipeline belong to the retention policy. */
 public final class HotdealDigest {
-    public static final int INTERVAL_MINUTES = 10;
+    public static final int INTERVAL_MINUTES = 5;
     static final int MAX_ITEMS = 15;
     public static final String PRIMARY = "hotdeal-digest";
     public static final String FALLBACK = "hotdeal-fallback-digest";
@@ -24,7 +24,13 @@ public final class HotdealDigest {
 
     // The shared outbox primary key also guards across nodes, retries and empty/repeated scheduler calls.
     public static String id(LocalDateTime now) {
+        return id(now, 0);
+    }
+
+    public static String id(LocalDateTime now, int part) {
         var slot = now.truncatedTo(ChronoUnit.MINUTES).minusMinutes(now.getMinute() % INTERVAL_MINUTES);
-        return UUID.nameUUIDFromBytes(("hotdeal-digest:" + CHANNEL + ":" + slot).getBytes(StandardCharsets.UTF_8)).toString();
+        String key = "hotdeal-digest:" + CHANNEL + ":" + slot;
+        if (part > 0) key += ":" + part;
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
     }
 }

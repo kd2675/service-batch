@@ -18,6 +18,7 @@ import java.util.Set;
 public class HotdealSettings {
     private boolean enabled;
     private boolean ujuEnabled;
+    private boolean thumbnailsEnabled;
     private boolean channelEnabled;
     private boolean dmEnabled;
     private boolean removePostsEnabled;

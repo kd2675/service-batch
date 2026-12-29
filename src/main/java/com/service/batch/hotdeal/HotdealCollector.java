@@ -17,6 +17,7 @@ import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -34,6 +35,7 @@ public class HotdealCollector {
     static final URI SHEET_STATUS = URI.create("https://hotdealsheet.com/status.json");
     static final URI SHEET_RSS = URI.create("https://hotdealsheet.com/rss.xml");
     static final URI UJU_API = URI.create("https://ujudeal.com/api/ai/prices.json");
+    static final URI UJU_SITE = URI.create("https://ujudeal.com/site");
     static final URI UJU_RSS = URI.create("https://ujudeal.com/deals/rss.xml");
     private static final int MAX_PAGES = 3;
     private final HotdealSettings settings;
@@ -78,18 +80,21 @@ public class HotdealCollector {
         if (settings.isUjuEnabled()) {
             State uju = store.state(UJU);
             State ujuRss = store.state("UJU_RSS");
-            if (!restricted(now, uju, ujuRss)) {
-                // UJU is observation-only when the primary collection is healthy.
-                boolean announce = !primaryHealthy && (seeded || uju.success() != null);
+            State images = store.state("UJU_IMAGES");
+            if (!restricted(now, uju, ujuRss) && !("THROTTLED".equals(images.result()) && !images.due(now))) {
+                // Observe the first baseline silently. New UJU offers also qualify alongside a healthy sheet.
+                boolean announce = seeded || uju.success() != null;
                 Result prices = poll(UJU, uju, now, 5, true, announce, previous -> {
                     Reply response = checked(client.get(UJU_API, null));
-                    return Batch.items(DealParser.uju(response.text()), null);
+                    var items = DealParser.uju(response.text());
+                    if (settings.isThumbnailsEnabled() && images.due(now)) items = thumbnails(items, images, now);
+                    return Batch.items(items, null);
                 });
                 available |= prices.ok();
                 count += prices.count();
                 if (!prices.ok() && !prices.restricted() && ujuRss.due(now)) {
                     client.spaceRequests();
-                    Result backup = poll("UJU_RSS", ujuRss, now, 10, true, announce || (!primaryHealthy && ujuRss.success() != null),
+                    Result backup = poll("UJU_RSS", ujuRss, now, 10, true, announce || ujuRss.success() != null,
                             previous -> rss(UJU, client.get(UJU_RSS, previous.etag())));
                     available |= backup.ok();
                     count += backup.count();
@@ -113,6 +118,24 @@ public class HotdealCollector {
         if (!available) throw new IllegalStateException("No hotdeal feed available. Check HOTDEAL_SOURCE_STATE");
         log.info("Hotdeal cycle completed primary={} stale={} observations={}", primaryHealthy, stale, count);
         return count;
+    }
+
+    private List<Deal> thumbnails(List<Deal> items, State previous, LocalDateTime now) throws InterruptedException {
+        client.spaceRequests();
+        try {
+            var images = HotdealThumbnails.cards(checked(client.get(UJU_SITE, null)).text());
+            var enriched = items.stream().map(item -> item.withThumbnail(images.get(item.key()))).toList();
+            store.record("UJU_IMAGES", now, new State("OK", 0, now, nextPoll(now, 5), null, Set.of()));
+            return enriched;
+        } catch (IOException | IllegalArgumentException invalid) {
+            store.record("UJU_IMAGES", now, failure("UJU_IMAGES", previous, now, invalid));
+            return items;
+        }
+    }
+
+    // Success follows the scheduler's minute boundary. Retry-After always uses the exact response time.
+    private static LocalDateTime nextPoll(LocalDateTime now, int minutes) {
+        return now.truncatedTo(ChronoUnit.MINUTES).plusMinutes(minutes);
     }
 
     private Result pages(State previous, State pageState, State detail, LocalDateTime now) throws InterruptedException {
@@ -166,7 +189,7 @@ public class HotdealCollector {
             limited = enrich(deals, known, detail, now);
         }
         State state = new State(gaps.isEmpty() ? "OK" : "PARTIAL", 0,
-                gaps.isEmpty() ? now : previous.success(), now.plusMinutes(5), null, Set.of());
+                gaps.isEmpty() ? now : previous.success(), nextPoll(now, 5), null, Set.of());
         store.snapshot(SHEET, deals, now, state, publication(SHEET, false, seeded),
                 new Progress(List.copyOf(gaps), pageAttempt));
         log.info("Hotdeal feed=SHEET result={} observations={} remainingCursors={}", state.result(), deals.size(), gaps.size());
@@ -272,7 +295,7 @@ public class HotdealCollector {
 
         String etag = batch.unchanged() ? previous.etag() : batch.etag();
         String result = batch.unchanged() ? "UNCHANGED" : batch.stale().isEmpty() ? "OK" : "STALE";
-        State state = new State(result, 0, now, now.plusMinutes(minutes),
+        State state = new State(result, 0, now, nextPoll(now, minutes),
                 etag != null && etag.length() <= 512 ? etag : null, batch.stale());
         Publication publication = publication(feed, fallback, seeded);
         store.snapshot(feed, batch.items(), now, state, publication, null);

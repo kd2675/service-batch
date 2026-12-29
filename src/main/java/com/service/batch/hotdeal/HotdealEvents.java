@@ -30,9 +30,9 @@ public final class HotdealEvents {
         });
     }
 
-    static void digest(int selected, int omitted) {
-        afterCommit(() -> EVENTS.info("event=hotdeal_digest job=sendHotdealJob result=SELECTED selected={} omitted={}",
-                selected, omitted));
+    static void digest(int selected, int duplicates, long images) {
+        afterCommit(() -> EVENTS.info("event=hotdeal_digest job=sendHotdealJob result=SELECTED selected={} omitted=0 duplicates={} images={}",
+                selected, duplicates, images));
     }
 
     static void retention(String result, int count) {

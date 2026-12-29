@@ -12,7 +12,11 @@ import java.util.regex.Pattern;
 
 record Deal(String provider, String key, String source, String title, String link,
             String currency, BigDecimal price, BigDecimal shipping, String merchant, String category,
-            LocalDateTime postedAt, boolean expired) {
+            LocalDateTime postedAt, boolean expired, String thumbnail) {
+    Deal(String provider, String key, String source, String title, String link, String currency,
+         BigDecimal price, BigDecimal shipping, String merchant, String category, LocalDateTime postedAt, boolean expired) {
+        this(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, null);
+    }
     static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     static final String SHEET = "SHEET";
     static final String UJU = "UJU";
@@ -34,12 +38,15 @@ record Deal(String provider, String key, String source, String title, String lin
             "(?:^|[\\s(/])" + AMOUNT + "\\s*(?:만\\s*)?원\\s*이상\\s*(?:구매\\s*시\\s*)?(?:무료\\s*배송|무배)\\s*\\)?$");
     private static final Pattern SHIPPING_ALIAS = Pattern.compile("(?:무료배송|배송비무료|무배|(?<=/)무료)(\\)?)$");
     private static final Pattern FREE_SHIPPING_OFFER = Pattern.compile("\\((" + AMOUNT + ")원?/무료배송\\)$");
+    private static final Pattern LISTED_PRICE = Pattern.compile(
+            "(?:\\s+|\\s*\\()(" + AMOUNT + ")(?:원(?:\\s*(?:무료배송|무배))?|원?\\s*/\\s*(?:무료배송|무료|무배))\\)?$");
     private static final Pattern FREE = Pattern.compile("(?:^|[ (])무료(?:\\s*배포)?\\s*\\)?$");
     private static final Pattern CREDIT = Pattern.compile("적립|할인\\s*쿠폰|할인\\s*[0-9]|[0-9]원\\s*(?:할인|쿠폰|캐시백)");
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
     private static final Pattern ENDED = Pattern.compile("^(?:[\\[(]\\s*)?(?:종료|품절|마감)");
 
     Deal {
+        thumbnail = HotdealThumbnails.checked(thumbnail);
         title = clean(title);
         merchant = clean(merchant);
         category = clean(category);
@@ -147,12 +154,35 @@ record Deal(String provider, String key, String source, String title, String lin
         return compact;
     }
 
+    String comparableMerchant() {
+        String shop = merchant.replace(" ", "").toLowerCase(Locale.ROOT);
+        return "지마켓".equals(shop) ? "g마켓" : shop;
+    }
+
+    // Use this second comparison only for identical known KRW prices. Leave conditions, models and sizes intact.
+    String productTitle() {
+        String product = Normalizer.normalize(title, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        Matcher shop = MALL.matcher(product);
+        if (shop.find() && !merchant.isBlank()) {
+            String label = shop.group(1).replace(" ", "");
+            if (label.equals(comparableMerchant()) || label.equals("지마켓") && comparableMerchant().equals("g마켓")
+                    || label.equals("히든")) product = product.substring(shop.end()).strip();
+        }
+        Matcher offer = LISTED_PRICE.matcher(product);
+        if (offer.find() && price.compareTo(number(offer)) == 0) product = product.substring(0, offer.start());
+        return SPACE.matcher(product.replace(", ", " ")).replaceAll("");
+    }
+
     boolean hasOriginalLink() {
         return !UJU.equals(source) && DealSource.valueOf(source).id(link) != null;
     }
 
     Deal asExpired() {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail);
+    }
+
+    Deal withThumbnail(String url) {
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url);
     }
 
     boolean fresh(LocalDateTime now) {

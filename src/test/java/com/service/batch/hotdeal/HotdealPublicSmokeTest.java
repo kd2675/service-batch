@@ -44,6 +44,13 @@ class HotdealPublicSmokeTest {
             assertThat(uju.status()).isEqualTo(200);
             System.out.println("UJU accepted=" + DealParser.uju(uju.text()).size());
             client.spaceRequests();
+            var site = client.get(UJU_SITE, null);
+            assertThat(site.status()).isEqualTo(200);
+            var images = HotdealThumbnails.cards(site.text());
+            long matched = DealParser.uju(uju.text()).stream().filter(item -> images.containsKey(item.key())).count();
+            System.out.println("UJU_IMAGES matched=" + matched);
+            assertThat(matched).isPositive();
+            client.spaceRequests();
             var pricesRss = client.get(UJU_RSS, null);
             assertThat(pricesRss.status()).isEqualTo(200);
             System.out.println("UJU_RSS accepted=" + DealParser.rss("UJU", pricesRss.body()).size());

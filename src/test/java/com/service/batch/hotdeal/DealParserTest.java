@@ -215,6 +215,49 @@ class DealParserTest {
         assertThat(HotdealNotifications.same(item, other)).isFalse();
     }
 
+    @Test
+    void onlyTrustedHttpsProductImagesOnMatchedCardsAreAccepted() {
+        String proxy = "/assets/thumb?u=https%3A%2F%2Fcdn4.ppomppu.co.kr%2Fzboard%2Fabc.jpg&c=1&w=700";
+        String direct = "https://thumbnail14.coupangcdn.com/thumbnails/remote/512x512ex/image/abc.jpg";
+        var images = HotdealThumbnails.cards("""
+                <a href="/deal/123" class="deal-thumb-link"><img src="%s"></a>
+                <a href="/deal/124" class="deal-thumb-link"><img src="%s"></a>
+                <a href="/deal/125"><img src="%s"></a>
+                <a href="https://example.com/deal/126" class="deal-thumb-link"><img src="%s"></a>
+                <a href="/deal/127" class="deal-thumb-link"><img src="/uploads/x.jpg"></a>
+                """.formatted(proxy.replace("&", "&amp;"), direct, direct, direct));
+        assertThat(images).hasSize(2).containsEntry("123", "https://ujudeal.com" + proxy).containsEntry("124", direct);
+        for (String url : List.of("https://ujudeal.com" + proxy.replace("cdn4.ppomppu.co.kr", "127.0.0.1"),
+                direct.replace(".com/", ".com.evil.test/"), direct.replace("https:", "http:"), direct + " | @all",
+                direct.replace("abc.jpg", "../x.jpg"), direct.replace("/thumbnails/remote/", "/other/"),
+                "https://i1.ruliweb.com/x.svg", "https://user@i1.ruliweb.com/x.jpg", direct + "?key=secret")) {
+            assertThat(HotdealThumbnails.checked(url)).as(url).isNull();
+        }
+    }
+
+    @Test
+    void titleLimitIncludesTheEllipsisAndKeepsCompositeEmojiWhole() {
+        String title = "가".repeat(34) + "👩‍💻";
+        assertThat(HotdealNotifications.shortTitle(title + "나")).isEqualTo(title + "나");
+        assertThat(HotdealNotifications.shortTitle(title + "나다")).isEqualTo(title + "…");
+    }
+
+    @Test
+    void knownPriceSuffixesCanDifferButQuantitiesAndPaymentRulesCannot() {
+        var offer = new Deal("SHEET", "water-ppomppu-321", "PPOMPPU", "[네이버] 생수 500ml, 40개 (5,990/무배)",
+                "https://hotdealsheet.com/deal/water-ppomppu-321", "KRW", java.math.BigDecimal.valueOf(5990),
+                java.math.BigDecimal.ZERO, "네이버", "", NOW, false);
+        var other = new Deal("SHEET", "water-eomisae-2", "EOMISAE", "[히든] 생수 500ml 40개 5,990원",
+                "https://hotdealsheet.com/deal/water-eomisae-2", "KRW", java.math.BigDecimal.valueOf(5990),
+                null, "네이버", "", NOW, false);
+        assertThat(HotdealNotifications.same(offer, other)).isTrue();
+        for (String variant : List.of("[카드] 생수 500ml 40개 5,990원", "생수 500ml 20개 5,990원", "생수 500ml 40개 7,000원")) {
+            var otherTerms = new Deal("UJU", "12", "UJU", variant, "https://ujudeal.com/deal/12",
+                    "KRW", other.price(), null, "네이버", "", NOW, false);
+            assertThat(HotdealNotifications.same(offer, otherTerms)).isFalse();
+        }
+    }
+
     private Deal fromTitle(String title) {
         return Deal.fromTitle("RULIWEB","1","RULIWEB",title,"https://bbs.ruliweb.com", "", NOW);
     }

@@ -77,7 +77,11 @@ public class MattermostOutbox implements HealthIndicator {
     }
 
     public String enqueueDigest(LocalDateTime now, boolean fallback, String message) {
-        return insert(HotdealDigest.id(now), HotdealDigest.CHANNEL,
+        return enqueueDigest(now, 0, fallback, message);
+    }
+
+    public String enqueueDigest(LocalDateTime now, int part, boolean fallback, String message) {
+        return insert(HotdealDigest.id(now, part), HotdealDigest.CHANNEL,
                 fallback ? HotdealDigest.FALLBACK : HotdealDigest.PRIMARY, message);
     }
 
@@ -145,6 +149,7 @@ public class MattermostOutbox implements HealthIndicator {
         // even if a later collection discovered the expiry after it was enqueued.
         if (!paused) {
             var now = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
+            boolean digest = HotdealDigest.matches(delivery.category());
             int claimed = jdbc.update("""
                     UPDATE MATTERMOST_OUTBOX SET state='SENDING', lease_until=TIMESTAMPADD(SECOND, 120, CURRENT_TIMESTAMP(6))
                     WHERE id=? AND state='QUEUED' AND not_before <= CURRENT_TIMESTAMP(6)
@@ -153,10 +158,11 @@ public class MattermostOutbox implements HealthIndicator {
                       AND NOT EXISTS (
                         SELECT 1 FROM HOTDEAL_DELIVERY d LEFT JOIN HOTDEAL_ITEM i ON i.id=d.item_id
                         WHERE d.outbox_id=? AND (d.channel_id<>? OR i.id IS NULL OR i.is_expired=TRUE
-                          OR (i.is_fallback=TRUE AND NOT ?) OR i.posted_at < ? OR i.posted_at > ?))
-                    """, delivery.id(), HotdealDigest.matches(delivery.category()) ? -HotdealDigest.INTERVAL_MINUTES : -15,
+                          OR (i.is_fallback=TRUE AND NOT ?) OR i.posted_at > ?
+                          OR (CASE WHEN ? THEN i.first_seen_at ELSE i.posted_at END) < ?))
+                    """, delivery.id(), digest ? -10 : -15,
                     delivery.id(), delivery.id(), delivery.channel(),
-                    delivery.category().startsWith("hotdeal-fallback"), now.minusHours(1), now);
+                    delivery.category().startsWith("hotdeal-fallback"), now, digest, now.minusHours(digest ? 24 : 1));
             if (claimed == 1) return true;
         }
         if (jdbc.update("""

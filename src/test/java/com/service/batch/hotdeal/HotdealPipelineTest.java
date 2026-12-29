@@ -477,11 +477,14 @@ class HotdealPipelineTest {
         collector.collect(NOW.plusMinutes(20));
         assertThat(count("HOTDEAL_ITEM")).isEqualTo(32);
         assertThat(count("HOTDEAL_ITEM WHERE is_fallback")).isZero();
-        assertThat(queueAt(21)).isOne();
-        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(15);
+        assertThat(queueAt(21)).isEqualTo(3);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(31);
         assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isZero();
-        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
-                .contains("31건 중 최신 15건", "$핫딜 0 10");
+        for (int part = 0; part < 3; part++) {
+            String id = HotdealDigest.id(NOW.plusMinutes(21), part);
+            assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX WHERE id=?", String.class, id))
+                    .contains("새 핫딜 " + (part < 2 ? 15 : 1) + "건", (part + 1) + "/3", "$핫딜 0 10");
+        }
         collector.collect(NOW.plusMinutes(26));
         assertThat(queueAt(27)).isZero();
         verify(client).get(cursor("p2"), null);
@@ -584,7 +587,7 @@ class HotdealPipelineTest {
     }
 
     @Test
-    void staleSingleSiteDoesNotOpenTheUjuFloodgate() throws Exception {
+    void optInUjuPublishesNewOffersEvenWhenSheetIsAvailable() throws Exception {
         settings.setUjuEnabled(true);
         settings.setPublishFallback(true);
         settings.setChannelEnabled(true);
@@ -594,7 +597,10 @@ class HotdealPipelineTest {
         when(client.get(UJU_API, null)).thenReturn(uju(1), uju(2));
         collector.collect(NOW);
         collector.collect(NOW.plusMinutes(10));
-        assertThat(queueAt(11)).isZero();
+        assertThat(queueAt(11)).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("우주딜 상품 2").doesNotContain("우주딜 상품 1");
     }
 
     @Test
@@ -756,29 +762,29 @@ class HotdealPipelineTest {
         var publish = new HotdealStore.Publication(false, false, true, false);
         store.snapshot("SHEET", List.of(searchDeal("one", "첫 상품", NOW, false)), NOW, HotdealStore.State.NEW, publish, null);
         assertThat(queueAt(12)).isOne();
-        store.snapshot("SHEET", List.of(searchDeal("two", "둘째", NOW.plusMinutes(15), false)),
-                NOW.plusMinutes(15), HotdealStore.State.NEW, publish, null);
-        assertThat(queueAt(18)).isZero();
+        store.snapshot("SHEET", List.of(searchDeal("two", "둘째", NOW.plusMinutes(13), false)),
+                NOW.plusMinutes(13), HotdealStore.State.NEW, publish, null);
+        assertThat(queueAt(14)).isZero();
         assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isOne();
-        assertThat(queueAt(22)).isOne();
+        assertThat(queueAt(17)).isOne();
         assertThat(queueAt(32)).isZero();
         assertThat(count("MATTERMOST_OUTBOX WHERE category='hotdeal-digest'")).isEqualTo(2);
     }
 
     @Test
-    void eachTenMinuteWindowCanPublishOnceEvenWithinTheSameHalfHour() {
+    void eachFiveMinuteWindowCanPublishOnceEvenWithinTheSameHalfHour() {
         settings.setChannelEnabled(true);
         var publish = new HotdealStore.Publication(false, false, true, false);
-        for (int minute : List.of(20, 30, 40)) {
+        for (int minute : List.of(20, 25, 30)) {
             var seen = NOW.plusMinutes(minute);
             store.snapshot("SHEET", List.of(searchDeal("d" + minute, "상품 " + minute, seen, false)),
                     seen, HotdealStore.State.NEW, publish, null);
             assertThat(queueAt(minute + 2)).isOne();
-            assertThat(HotdealDigest.id(seen.plusMinutes(9).plusSeconds(59))).isEqualTo(HotdealDigest.id(seen));
-            assertThat(queueAt(minute + 9)).isZero();
+            assertThat(HotdealDigest.id(seen.plusMinutes(4).plusSeconds(59))).isEqualTo(HotdealDigest.id(seen));
+            assertThat(queueAt(minute + 4)).isZero();
             assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX WHERE id=?", String.class,
                     HotdealDigest.id(seen))).contains("**새 핫딜 1건** · 12-29 " + seen.plusMinutes(2).toLocalTime()
-                    + " 기준 · 10분 간격\n\n| 게시 시각 | 상품 | 가격 | 배송비 | 판매처 | 원장 API | 출처 |",
+                    + " 기준 · 5분 간격\n\n| 게시 시각 | 상품 | 가격 | 배송비 | 판매처 | 원장 API | 출처 |",
                     "| " + seen.toLocalTime() + " | [상품 " + minute + "]", "`$핫딜 0 10`");
         }
         assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(3);
@@ -786,7 +792,7 @@ class HotdealPipelineTest {
     }
 
     @Test
-    void channelDigestPrioritizesNewestRowsAndShrinksLongMessagesWithoutSplitting() {
+    void channelDigestPreservesAllLongLinksAcrossParts() {
         settings.setChannelEnabled(true);
         var deals = new java.util.ArrayList<Deal>();
         for (int n = 0; n < 12; n++) {
@@ -795,11 +801,103 @@ class HotdealPipelineTest {
         }
         store.snapshot("SHEET", deals, NOW.plusMinutes(1), HotdealStore.State.NEW,
                 new HotdealStore.Publication(false, false, true, false), null);
-        assertThat(queueAt(12)).isOne();
-        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
-                .hasSizeLessThanOrEqualTo(15000).contains("상품번호-11", "12건 중 최신").doesNotContain("상품번호-0");
-        assertThat(count("HOTDEAL_DELIVERY")).isBetween(1, 9);
+        assertThat(queueAt(12)).isEqualTo(2);
+        var messages = jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class);
+        assertThat(messages).allSatisfy(message -> assertThat(message).hasSizeLessThanOrEqualTo(15000));
+        assertThat(messages).anySatisfy(message -> assertThat(message).contains("상품번호-11", "1/2").doesNotContain("상품번호-0"));
+        assertThat(messages).anySatisfy(message -> assertThat(message).contains("상품번호-0", "2/2"));
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(12);
         assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isZero();
+    }
+
+    @Test
+    void sameOfferUsesKnownOriginAndOtherLedgersThumbnailEvenWithSchedulerJitter() throws Exception {
+        healthy();
+        settings.setUjuEnabled(true);
+        settings.setThumbnailsEnabled(true);
+        settings.setPublishFallback(true);
+        settings.setChannelEnabled(true);
+        String item = deal(2).replace("새 상품 2 @channel", "우주딜 상품 2").replace("\"price\":null", "\"price\":3200");
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)), page(item, deal(1)));
+        when(client.get(UJU_API, null)).thenReturn(uju(1), uju(2));
+        String thumb = "https://cdn4.ppomppu.co.kr/zboard/prod.jpg";
+        when(client.get(UJU_SITE, null)).thenReturn(response(200,
+                "<a class='deal-thumb-link' href='/deal/2'><img src='" + thumb + "'></a>"));
+        collector.collect(NOW.plusSeconds(4));
+        collector.collect(NOW.plusMinutes(5).plusSeconds(1));
+        assertThat(queueAt(7)).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+        assertThat(count("HOTDEAL_ITEM WHERE thumbnail_url IS NOT NULL")).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("이미지", "![](" + thumb + " =56x56)", "핫딜시트 | 뽐뿌", "우주딜 상품 2")
+                .doesNotContain("ujudeal.com/deal/2");
+        assertThat(queueAt(12)).isZero();
+        verify(client, times(2)).get(UJU_SITE, null);
+    }
+
+    @Test
+    void missingThumbnailsDoNotBlockNewRowsOrCauseReposts() throws Exception {
+        healthy();
+        settings.setUjuEnabled(true);
+        settings.setThumbnailsEnabled(true);
+        settings.setPublishFallback(true);
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)));
+        when(client.get(UJU_API, null)).thenReturn(uju(1), uju(2), uju(2));
+        when(client.get(UJU_SITE, null)).thenReturn(response(502, ""), response(200, "<html/>"));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(5));
+        assertThat(queueAt(7)).isOne();
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queueAt(12)).isZero();
+        assertThat(store.state("UJU_IMAGES").failures()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("우주딜 상품 2").doesNotContain("이미지", "![](");
+        verify(client, times(2)).get(UJU_SITE, null);
+    }
+
+    @Test
+    void burstOverThreeHundredIsAtomicAndOnlyTheDisplayNameIsShortened() {
+        settings.setChannelEnabled(true);
+        String common = "상품".repeat(20);
+        var items = IntStream.range(0, 301)
+                .mapToObj(i -> searchDeal("prod-" + i, common + "옵션" + i, NOW.minusHours(2), false)).toList();
+        store.snapshot("SHEET", items, NOW, HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, true, true), null);
+        tx.executeWithoutResult(status -> {
+            assertThat(notifications.queue(NOW.plusMinutes(2))).isEqualTo(21);
+            status.setRollbackOnly();
+        });
+        assertThat(count("HOTDEAL_DELIVERY")).isZero();
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isEqualTo(301);
+        assertThat(count("HOTDEAL_ITEM WHERE dm_pending")).isZero();
+        assertThat(queueAt(2)).isEqualTo(21);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(301);
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isZero();
+        assertThat(count("HOTDEAL_ITEM WHERE title LIKE '%옵션300'")).isOne();
+        assertThat(jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class)).allSatisfy(
+                text -> assertThat(text).contains("…](").doesNotContain("옵션"));
+        assertThat(queueAt(7)).isZero();
+    }
+
+    @Test
+    void delayedCrossLedgerDuplicatesAreSuppressedWithoutDroppingDifferentPrices() {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        var original = new Deal("SHEET","deal-ppomppu-222","PPOMPPU","SSD 1TB","https://hotdealsheet.com/deal/222",
+                "KRW", java.math.BigDecimal.TEN, null, "지마켓", "", NOW, false);
+        store.snapshot("SHEET", List.of(original), NOW, HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, true, false), null);
+        assertThat(queueAt(2)).isOne();
+        var later = NOW.plusHours(3);
+        var more = IntStream.of(10, 20).mapToObj(i -> new Deal("UJU", Integer.toString(i), "UJU", "SSD 1TB",
+                "https://ujudeal.com/deal/" + i, "KRW", java.math.BigDecimal.valueOf(i), null, "G마켓", "", later, false)).toList();
+        store.snapshot("UJU", more, later, HotdealStore.State.NEW,
+                new HotdealStore.Publication(true, false, true, false), null);
+        assertThat(queueAt(182)).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX WHERE category='hotdeal-fallback-digest'", String.class))
+                .contains("20원").doesNotContain("10원");
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
     }
 
     private int queue() {

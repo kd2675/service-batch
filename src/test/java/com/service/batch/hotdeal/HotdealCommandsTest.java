@@ -170,7 +170,7 @@ class HotdealCommandsTest {
         var request = new WebhookDTO();
         request.setUserId(MemberEnum.YONG.getUserTokenId());
         commands.execute(WebhookEnum.COMMAND_605, "", request);
-        verify(messages).sendWebhookChannel(contains("10분마다 최대 1개 · 요약당 최대 15건"), same(request));
+        verify(messages).sendWebhookChannel(contains("5분마다 중복 제외 전부 · 글당 최대 15건씩 분할"), same(request));
     }
 
     @Test
