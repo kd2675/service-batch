@@ -15,6 +15,8 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -117,8 +119,41 @@ class HotdealStore {
                 if (progress.pageAttempt() != null) record("SHEET_PAGE", now, progress.pageAttempt());
             }
             writeState(feed, now, state);
-            HotdealEvents.snapshot(feed, state, items, existing, progress == null ? 0 : progress.gaps().size());
+            List<Deal> observed = items;
+            if (Deal.UJU.equals(feed) || "UJU_RSS".equals(feed)) {
+                resolveUjuOrigins();
+                // RSS and a missing or stale card must not downgrade a previously verified source.
+                if (!items.isEmpty() && !existing.isEmpty()) {
+                    String marks = String.join(",", java.util.Collections.nCopies(items.size(), "?"));
+                    observed = jdbc.query("SELECT * FROM HOTDEAL_ITEM WHERE provider='UJU' AND external_key IN (" + marks + ")",
+                            (rs, index) -> read(rs), items.stream().map(Deal::key).toArray());
+                }
+            }
+            HotdealEvents.snapshot(feed, state, observed, existing, progress == null ? 0 : progress.gaps().size());
         });
+    }
+
+    // The original URL is immutable evidence. Only a previously unknown source can be promoted.
+    // Historical links and subsequently matched cards take the same transactional path.
+    private void resolveUjuOrigins() {
+        record Unresolved(long id, String url, LocalDateTime first) {}
+        var rows = jdbc.query("""
+                SELECT id, origin_url, first_seen_at FROM HOTDEAL_ITEM
+                WHERE provider='UJU' AND source_site='UJU' AND origin_url IS NOT NULL
+                ORDER BY first_seen_at, id FOR UPDATE
+                """, (rs, index) -> new Unresolved(rs.getLong(1), rs.getString(2), rs.getObject(3, LocalDateTime.class)));
+        var counts = new LinkedHashMap<LocalDateTime, Map<String, Integer>>();
+        for (var row : rows) {
+            var origin = UjuOrigin.fromUrl(row.url());
+            if (origin == null || !origin.url().equals(row.url())) continue;
+            int updated = jdbc.update("""
+                    UPDATE HOTDEAL_ITEM SET source_site=? WHERE id=? AND provider='UJU'
+                      AND source_site='UJU' AND origin_url=?
+                    """, origin.site(), row.id(), row.url());
+            if (updated == 1) counts.computeIfAbsent(row.first(), key -> new LinkedHashMap<>())
+                    .merge(origin.site(), 1, Integer::sum);
+        }
+        counts.forEach(HotdealEvents::resolved);
     }
 
     private void saveItems(String feed, List<Deal> items, LocalDateTime now, Publication publication) {
@@ -131,6 +166,7 @@ class HotdealStore {
             update += ", title=?, currency=?, price_amount=?, shipping_amount=?, merchant=?, category=?, posted_at=?,"
                     + " thumbnail_url=COALESCE(?,thumbnail_url)";
         }
+        if (Deal.UJU.equals(feed)) update += ", origin_url=COALESCE(origin_url,?)";
         if (sheet) {
             update += """
                     , link=CASE WHEN ? THEN ? ELSE link END,
@@ -148,11 +184,12 @@ class HotdealStore {
             var args = new ArrayList<Object>(Arrays.asList(item.provider(), item.key(), item.source(),
                     item.title(), item.link(), item.currency(), item.price(), item.shipping(), item.merchant(), item.category(),
                     item.postedAt(), now, now, publication.fallback(), item.expired(), channel && !wait, dm && !wait,
-                    channel && wait, dm && wait, item.thumbnail(), now, item.expired()));
+                    channel && wait, dm && wait, item.thumbnail(), item.originUrl(), now, item.expired()));
             if (!rss) {
                 args.addAll(Arrays.asList(item.title(), item.currency(), item.price(), item.shipping(),
                         item.merchant(), item.category(), item.postedAt(), item.thumbnail()));
             }
+            if (Deal.UJU.equals(feed)) args.add(item.originUrl());
             if (sheet) args.addAll(List.of(item.hasOriginalLink(), item.link(), fresh, fresh));
             rows.add(args.toArray());
         }
@@ -160,8 +197,8 @@ class HotdealStore {
                 INSERT INTO HOTDEAL_ITEM (provider, external_key, source_site, title, link, currency, price_amount,
                   shipping_amount, merchant, category, posted_at, first_seen_at, last_seen_at,
                   is_fallback, is_expired, channel_pending, dm_pending, channel_on_confirmation, dm_on_confirmation,
-                  thumbnail_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  thumbnail_url, origin_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                 """ + update, rows);
         var expired = items.stream().filter(Deal::expired)
@@ -265,7 +302,8 @@ class HotdealStore {
         return new Deal(rs.getString("provider"), rs.getString("external_key"), rs.getString("source_site"),
                 rs.getString("title"), rs.getString("link"), rs.getString("currency"), rs.getBigDecimal("price_amount"),
                 rs.getBigDecimal("shipping_amount"), rs.getString("merchant"), rs.getString("category"),
-                rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"), rs.getString("thumbnail_url"));
+                rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"), rs.getString("thumbnail_url"),
+                rs.getString("origin_url"));
     }
 
     void reserved(long id, String channel, String outbox, LocalDateTime now) {

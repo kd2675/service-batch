@@ -46,7 +46,13 @@ class HotdealPublicSmokeTest {
             client.spaceRequests();
             var site = client.get(UJU_SITE, null);
             assertThat(site.status()).isEqualTo(200);
-            var images = HotdealThumbnails.cards(site.text());
+            var cards = UjuCards.parse(site.text());
+            var images = cards.thumbnails();
+            var origins = DealParser.uju(uju.text()).stream().map(item -> cards.enrich(item, true, true))
+                    .filter(item -> item.originUrl() != null).toList();
+            assertThat(origins).isNotEmpty().allSatisfy(item -> assertThat(item.site()).isNotEqualTo("미확인"));
+            System.out.println("UJU_ORIGINS matched=" + origins.size() + " sources="
+                    + origins.stream().map(Deal::source).distinct().toList());
             long matched = DealParser.uju(uju.text()).stream().filter(item -> images.containsKey(item.key())).count();
             System.out.println("UJU_IMAGES matched=" + matched);
             assertThat(matched).isPositive();

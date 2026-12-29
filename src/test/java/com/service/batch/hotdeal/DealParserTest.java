@@ -219,13 +219,13 @@ class DealParserTest {
     void onlyTrustedHttpsProductImagesOnMatchedCardsAreAccepted() {
         String proxy = "/assets/thumb?u=https%3A%2F%2Fcdn4.ppomppu.co.kr%2Fzboard%2Fabc.jpg&c=1&w=700";
         String direct = "https://thumbnail14.coupangcdn.com/thumbnails/remote/512x512ex/image/abc.jpg";
-        var images = HotdealThumbnails.cards("""
+        var images = UjuCards.parse("""
                 <a href="/deal/123" class="deal-thumb-link"><img src="%s"></a>
                 <a href="/deal/124" class="deal-thumb-link"><img src="%s"></a>
                 <a href="/deal/125"><img src="%s"></a>
                 <a href="https://example.com/deal/126" class="deal-thumb-link"><img src="%s"></a>
                 <a href="/deal/127" class="deal-thumb-link"><img src="/uploads/x.jpg"></a>
-                """.formatted(proxy.replace("&", "&amp;"), direct, direct, direct));
+                """.formatted(proxy.replace("&", "&amp;"), direct, direct, direct)).thumbnails();
         assertThat(images).hasSize(2).containsEntry("123", "https://ujudeal.com" + proxy).containsEntry("124", direct);
         for (String url : List.of("https://ujudeal.com" + proxy.replace("cdn4.ppomppu.co.kr", "127.0.0.1"),
                 direct.replace(".com/", ".com.evil.test/"), direct.replace("https:", "http:"), direct + " | @all",
@@ -256,6 +256,59 @@ class DealParserTest {
                     "KRW", other.price(), null, "네이버", "", NOW, false);
             assertThat(HotdealNotifications.same(offer, otherTerms)).isFalse();
         }
+    }
+
+    @Test
+    void originMustMatchTheCardLabelAndBoardLinkIndependentOfTheImageAndMerchant() {
+        String pp = "https://www.ppomppu.co.kr/zboard/view.php?divpage=120&amp;id=ppomppu&amp;no=759502&amp;page=1";
+        String arca = "https://arca.live/b/hotdeal/193696652";
+        String gold = "https://www.coupang.com/vp/products/8710015911?itemId=3";
+        String card = """
+                <article class="deal-card" data-id="%1$s" data-source="%2$s" data-mall="네이버">
+                <h2><a class="deal-title-link" href="/deal/%1$s">상품</a></h2>
+                <a class="source" href="%3$s">원게시글 보기</a></article>
+                """;
+        var cards = UjuCards.parse(card.formatted("3", "뽐뿌", pp) + card.formatted("7", "아카라이브", arca)
+                + card.formatted("2", "쿠팡 골드박스", gold) + card.formatted("9", "뽐뿌", arca)
+                + card.formatted("10", "뽐뿌", pp).replace("/deal/10", "/deal/3")
+                + card.formatted("11", "아카라이브", arca).replace("class=\"source\"", "class=\"buy\"")
+                + card.formatted("12", "뽐뿌", pp) + card.formatted("12", "아카라이브", arca)
+                + "<table><tr class='speed-row' data-id='4' data-source='쿠팡 골드박스'></tr></table>");
+        assertThat(cards.thumbnails()).isEmpty();
+        assertThat(cards.origins()).containsOnlyKeys("3","7","2");
+        assertThat(cards.origins().get("3").url()).isEqualTo(DealSource.PPOMPPU.link("759502"));
+        var price = DealParser.uju("""
+                {"latest_deals":[{"id":2,"title":"[뽐뿌] 샘플","price_krw":100,"shipping_krw":0,"total_krw":100,"mall":"쿠팡",
+                  "url":"https://ujudeal.com/deal/2","observed_at":"2026-12-29T01:40:00Z"}]}
+                """).getFirst();
+        var offer = cards.enrich(price, true, false);
+        assertThat(offer.site()).isEqualTo("쿠팡 골드박스");
+        assertThat(offer.originUrl()).isEqualTo("https://www.coupang.com/vp/products/8710015911");
+        assertThat(offer.provider()).isEqualTo("UJU");
+        assertThat(offer.link()).isEqualTo(price.link());
+        assertThat(offer.hasOriginalLink()).isFalse();
+        assertThat(cards.enrich(price, false, true).site()).isEqualTo("미확인");
+        assertThat(HotdealQuery.matches(offer, List.of("우주딜","쿠팡 골드박스"))).isTrue();
+        assertThat(HotdealQuery.matches(offer, List.of("우주딜","뽐뿌"))).isFalse();
+        for (String invalid : List.of("https://arca.live.evil.test/b/hotdeal/123", "http://arca.live/b/hotdeal/123",
+                "https://evil@arca.live/b/hotdeal/123", "https://arca.live:8443/b/hotdeal/123",
+                "https://arca.live/b/other/123", "https://arca.live/b/hotdeal/../hotdeal/123", "not a URI")) {
+            assertThat(UjuOrigin.verified("아카라이브",invalid)).isNull();
+        }
+        assertThat(UjuOrigin.verified("쿠팡 골드박스","https://link.coupang.com/re/abc")).isNull();
+    }
+
+    @Test
+    void sameOriginalPostIdAcrossLedgersCanHaveDifferentTitles() {
+        var uju = Deal.fromTitle("UJU", "94", "UJU", "가전 할인", "https://ujudeal.com/deal/94", "", NOW)
+                .withOrigin(UjuOrigin.verified("뽐뿌",DealSource.PPOMPPU.link("987")));
+        var sheet = Deal.fromTitle("SHEET", "상품-ppomppu-987", "PPOMPPU", "기획전",
+                "https://hotdealsheet.com/deal/post-ppomppu-987", "", NOW);
+        assertThat(HotdealNotifications.same(sheet,uju)).isTrue();
+        var direct = Deal.fromTitle("PPOMPPU", "987", "PPOMPPU", "제목 변경", DealSource.PPOMPPU.link("987"), "", NOW);
+        assertThat(HotdealNotifications.same(direct,uju)).isTrue();
+        var other = Deal.fromTitle("PPOMPPU", "988", "PPOMPPU", "가전 할인", DealSource.PPOMPPU.link("988"), "", NOW);
+        assertThat(HotdealNotifications.same(other,uju)).isFalse();
     }
 
     private Deal fromTitle(String title) {

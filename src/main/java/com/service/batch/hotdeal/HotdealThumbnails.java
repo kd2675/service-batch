@@ -1,6 +1,6 @@
 package com.service.batch.hotdeal;
 
-import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
 import org.springframework.web.util.UriUtils;
 
 import java.net.URI;
@@ -21,14 +21,15 @@ final class HotdealThumbnails {
             "i2.ruliweb.com", "i3.ruliweb.com", "contents.lotteon.com", "item.elandrs.com",
             "st.kakaocdn.net", "asset.cjthemarket.com", "shopping.toss.im", "image.shoplive.cloud");
 
-    static Map<String, String> cards(String html) {
-        var cards = Jsoup.parse(html).select("a.deal-thumb-link[href]");
-        if (cards.isEmpty()) throw new IllegalArgumentException("No deal cards");
+    static Map<String, String> cards(Document document) {
+        var cards = document.select("a.deal-thumb-link[href]");
         var images = new HashMap<String, String>();
         for (var card : cards) {
             var id = CARD.matcher(card.attr("href"));
             var img = card.selectFirst("img[src]");
             if (!id.matches() || img == null) continue;
+            var owner = card.closest("article.deal-card[data-id]");
+            if (owner != null && !id.group(1).equals(owner.attr("data-id"))) continue;
             String src = img.attr("src");
             String url = checked(src.startsWith("/assets/thumb?") ? ORIGIN + src : src);
             if (url != null) images.putIfAbsent(id.group(1), url);

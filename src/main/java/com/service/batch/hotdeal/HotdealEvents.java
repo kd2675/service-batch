@@ -5,7 +5,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -28,6 +30,21 @@ public final class HotdealEvents {
                         "event=hotdeal_site job=insHotdealJob result=STALE feed=STATUS site={} observed=0 added=0", site));
             }
         });
+    }
+
+    // Reallocate old observations only in the period containing the original first-seen time.
+    // Counts stay out of labels, and no offer identifiers or URLs enter the event stream.
+    static void resolved(LocalDateTime first, Map<String, Integer> counts) {
+        long firstMs = first.atZone(Deal.SEOUL).toInstant().toEpochMilli();
+        afterCommit(() -> {
+            counts.forEach((site, count) -> resolution(site, count, firstMs));
+            resolution(Deal.UJU, -counts.values().stream().mapToInt(Integer::intValue).sum(), firstMs);
+        });
+    }
+
+    private static void resolution(String site, int delta, long firstMs) {
+        EVENTS.info("event=hotdeal_site job=insHotdealJob result=RESOLVED feed=UJU site={} added={} first_ms={}",
+                site, delta, firstMs);
     }
 
     static void digest(int selected, int duplicates, long images) {

@@ -1,0 +1,2 @@
+-- MySQL 8. Skip if HOTDEAL_ITEM.origin_url is already present.
+ALTER TABLE HOTDEAL_ITEM ADD COLUMN origin_url VARCHAR(512) NULL, ALGORITHM=INSTANT;

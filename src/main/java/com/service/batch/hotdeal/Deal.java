@@ -12,10 +12,10 @@ import java.util.regex.Pattern;
 
 record Deal(String provider, String key, String source, String title, String link,
             String currency, BigDecimal price, BigDecimal shipping, String merchant, String category,
-            LocalDateTime postedAt, boolean expired, String thumbnail) {
+            LocalDateTime postedAt, boolean expired, String thumbnail, String originUrl) {
     Deal(String provider, String key, String source, String title, String link, String currency,
          BigDecimal price, BigDecimal shipping, String merchant, String category, LocalDateTime postedAt, boolean expired) {
-        this(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, null);
+        this(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, null, null);
     }
     static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     static final String SHEET = "SHEET";
@@ -173,16 +173,28 @@ record Deal(String provider, String key, String source, String title, String lin
         return SPACE.matcher(product.replace(", ", " ")).replaceAll("");
     }
 
+    String boardId() {
+        var board = DealSource.fromSlug(source);
+        String url = UJU.equals(provider) ? originUrl : link;
+        return board == null || url == null ? null : board.id(url);
+    }
+
     boolean hasOriginalLink() {
-        return !UJU.equals(source) && DealSource.valueOf(source).id(link) != null;
+        return boardId() != null;
     }
 
     Deal asExpired() {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail, originUrl);
     }
 
     Deal withThumbnail(String url) {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url, originUrl);
+    }
+
+    Deal withOrigin(UjuOrigin origin) {
+        if (!UJU.equals(provider) || origin == null) return this;
+        return new Deal(provider, key, origin.site(), title, link, currency, price, shipping, merchant,
+                category, postedAt, expired, thumbnail, origin.url());
     }
 
     boolean fresh(LocalDateTime now) {
@@ -198,7 +210,7 @@ record Deal(String provider, String key, String source, String title, String lin
     }
 
     static String origin(String source) {
-        // UJU identifies the feed. Its price records do not establish an original community.
+        if (UjuOrigin.GOLD_BOX.equals(source)) return UjuOrigin.GOLD_BOX_LABEL;
         var board = DealSource.fromSlug(source);
         return board == null ? "미확인" : board.label;
     }

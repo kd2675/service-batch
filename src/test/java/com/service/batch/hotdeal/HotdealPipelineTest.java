@@ -63,6 +63,7 @@ class HotdealPipelineTest {
         factory.addBean("outbox", outbox);
         notifications = new HotdealNotifications(store, settings, rules, factory.getBeanProvider(MattermostOutbox.class));
         settings.setEnabled(true);
+        settings.setUjuOriginsEnabled(false);
     }
 
     @Test
@@ -898,6 +899,81 @@ class HotdealPipelineTest {
         assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX WHERE category='hotdeal-fallback-digest'", String.class))
                 .contains("20원").doesNotContain("10원");
         assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+    }
+
+    @Test
+    void cardSourcesWorkWithoutThumbnailsAndAppearInChannelSearchAndStatus() throws Exception {
+        healthy();
+        settings.setUjuOriginsEnabled(true);
+        settings.setThumbnailsEnabled(false);
+        settings.setUjuEnabled(true);
+        settings.setPublishFallback(true);
+        settings.setChannelEnabled(true);
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)));
+        when(client.get(UJU_API, null)).thenReturn(uju(1), uju(2), uju(2));
+        var card = response(200, """
+                <article class="deal-card" data-id="2" data-source="뽐뿌">
+                 <a class="deal-title-link" href="/deal/2">상품</a>
+                 <a class="source" href="https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&amp;no=777">원글</a>
+                </article>
+                """);
+        when(client.get(UJU_SITE, null)).thenReturn(card, card, response(502,""));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(5));
+        assertThat(queueAt(7)).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("우주딜 | 뽐뿌", "https://ujudeal.com/deal/2").doesNotContain("미확인");
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(queueAt(12)).isZero();
+        assertThat(store.search(HotdealQuery.parse("우주딜,뽐뿌", false), NOW.plusMinutes(11)))
+                .singleElement().satisfies(item -> assertThat(item.boardId()).isEqualTo("777"));
+        assertThat(store.origins(NOW.plusMinutes(11))).contains(new HotdealStore.Origin("UJU","PPOMPPU",1));
+        verify(client, times(3)).get(UJU_SITE, null);
+    }
+
+    @Test
+    void lateResolutionIsTransactionalIdempotentAndDoesNotRearmPriorRows() {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        var publish = new HotdealStore.Publication(true, false, true, false);
+        var price = DealParser.uju(uju(2).text()).getFirst();
+        var historic = DealParser.uju(uju(3).text()).getFirst();
+        store.snapshot("UJU",List.of(price,historic),NOW,HotdealStore.State.NEW,publish,null);
+        assertThat(queueAt(2)).isOne();
+        String body = jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class);
+        jdbc.update("UPDATE HOTDEAL_ITEM SET origin_url=? WHERE external_key='3'", DealSource.ARCALIVE.link("444"));
+        var known = price.withOrigin(UjuOrigin.verified("쿠팡 골드박스","https://www.coupang.com/vp/products/3223"));
+        var logger = (Logger) LoggerFactory.getLogger("second.operations.batch");
+        var captured = new ListAppender<ILoggingEvent>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            tx.executeWithoutResult(status -> {
+                store.snapshot("UJU",List.of(known),NOW.plusMinutes(5),HotdealStore.State.NEW,publish,null);
+                status.setRollbackOnly();
+            });
+            assertThat(captured.list).isEmpty();
+            assertThat(count("HOTDEAL_ITEM WHERE source_site='UJU'")).isEqualTo(2);
+            store.snapshot("UJU",List.of(known),NOW.plusMinutes(10),HotdealStore.State.NEW,publish,null);
+            store.snapshot("UJU_RSS",List.of(price),NOW.plusMinutes(15),HotdealStore.State.NEW,publish,null);
+            store.snapshot("UJU",List.of(price.withOrigin(UjuOrigin.fromUrl(DealSource.PPOMPPU.link("55")))),
+                    NOW.plusMinutes(20),HotdealStore.State.NEW,publish,null);
+            var logs = captured.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(logs).filteredOn(s -> s.contains("result=RESOLVED")).hasSize(3);
+            assertThat(String.join("\n",logs)).contains("site=UJU added=-2 first_ms=" + NOW.atZone(Deal.SEOUL).toInstant().toEpochMilli(),
+                    "site=COUPANG_GOLD added=1", "site=ARCALIVE added=1",
+                    "result=OBSERVED feed=UJU_RSS site=COUPANG_GOLD observed=1 added=0")
+                    .doesNotContain("https:", "상품", "products/3223");
+            assertThat(HotdealNotifications.results(store.search(HotdealQuery.parse("우주딜,쿠팡 골드박스",false),NOW.plusMinutes(21))))
+                    .contains("우주딜 | 쿠팡 골드박스");
+            assertThat(store.search(HotdealQuery.parse("미확인",false),NOW.plusMinutes(21))).isEmpty();
+            assertThat(queueAt(22)).isZero();
+            assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+            assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class)).isEqualTo(body);
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
     }
 
     private int queue() {

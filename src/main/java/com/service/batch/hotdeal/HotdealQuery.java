@@ -77,6 +77,9 @@ record HotdealQuery(List<String> terms, int page, int size) {
     }
 
     static String source(String term) {
+        if (UjuOrigin.GOLD_BOX_LABEL.equals(term) || "쿠팡골드박스".equals(term)
+                || UjuOrigin.GOLD_BOX.equalsIgnoreCase(term)) return UjuOrigin.GOLD_BOX;
+        if ("미확인".equals(term)) return Deal.UJU;
         for (DealSource site : DealSource.values()) {
             if (site.label.equals(term) || site.name().equalsIgnoreCase(term)) return site.name();
         }

@@ -87,7 +87,9 @@ public class HotdealCollector {
                 Result prices = poll(UJU, uju, now, 5, true, announce, previous -> {
                     Reply response = checked(client.get(UJU_API, null));
                     var items = DealParser.uju(response.text());
-                    if (settings.isThumbnailsEnabled() && images.due(now)) items = thumbnails(items, images, now);
+                    if ((settings.isUjuOriginsEnabled() || settings.isThumbnailsEnabled()) && images.due(now)) {
+                        items = enrichCards(items, images, now);
+                    }
                     return Batch.items(items, null);
                 });
                 available |= prices.ok();
@@ -120,11 +122,12 @@ public class HotdealCollector {
         return count;
     }
 
-    private List<Deal> thumbnails(List<Deal> items, State previous, LocalDateTime now) throws InterruptedException {
+    private List<Deal> enrichCards(List<Deal> items, State previous, LocalDateTime now) throws InterruptedException {
         client.spaceRequests();
         try {
-            var images = HotdealThumbnails.cards(checked(client.get(UJU_SITE, null)).text());
-            var enriched = items.stream().map(item -> item.withThumbnail(images.get(item.key()))).toList();
+            var cards = UjuCards.parse(checked(client.get(UJU_SITE, null)).text());
+            var enriched = items.stream().map(item -> cards.enrich(item, settings.isUjuOriginsEnabled(),
+                    settings.isThumbnailsEnabled())).toList();
             store.record("UJU_IMAGES", now, new State("OK", 0, now, nextPoll(now, 5), null, Set.of()));
             return enriched;
         } catch (IOException | IllegalArgumentException invalid) {

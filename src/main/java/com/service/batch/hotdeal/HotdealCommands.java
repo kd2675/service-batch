@@ -140,7 +140,7 @@ public class HotdealCommands {
             case "STATUS" -> "핫딜시트 출처 상태";
             case "DETAIL" -> "핫딜시트 상세";
             case "UJU" -> "우주딜";
-            case "UJU_IMAGES" -> "우주딜 상품 이미지";
+            case "UJU_IMAGES" -> "우주딜 출처·이미지";
             case "UJU_RSS" -> "우주딜 RSS";
             default -> {
                 var site = DealSource.fromSlug(feed);

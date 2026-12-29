@@ -90,6 +90,7 @@ batch:
   hotdeal:
     enabled: ${HOTDEAL_ENABLED:false}
     uju-enabled: ${HOTDEAL_UJU_ENABLED:true}
+    uju-origins-enabled: ${HOTDEAL_UJU_ORIGINS_ENABLED:true}
     thumbnails-enabled: ${HOTDEAL_THUMBNAILS_ENABLED:false}
     detail-limit: ${HOTDEAL_DETAIL_LIMIT:0}
     direct-sources: ${HOTDEAL_DIRECT_SOURCES:RULIWEB}

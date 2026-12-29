@@ -157,7 +157,7 @@ public class HotdealNotifications {
         if (left.link().equals(right.link())) return true;
         if (left.provider().equals(right.provider()) && left.key().equals(right.key())) return true;
         if (left.source().equals(right.source()) && !Deal.UJU.equals(left.source())) {
-            if (left.hasOriginalLink() && right.hasOriginalLink()) return false;
+            if (left.hasOriginalLink() && right.hasOriginalLink()) return left.boardId().equals(right.boardId());
             if (sameBoardId(left, right) || sameBoardId(right, left)) return true;
         }
         if (!left.currency().equals(right.currency())) return false;
@@ -177,9 +177,8 @@ public class HotdealNotifications {
     }
 
     private static boolean sameBoardId(Deal sheet, Deal direct) {
-        return Deal.SHEET.equals(sheet.provider()) && direct.provider().equals(direct.source())
-                && direct.key().matches("[0-9]{1,19}") && direct.hasOriginalLink()
-                && sheet.key().endsWith("-" + direct.source().toLowerCase(Locale.ROOT) + "-" + direct.key());
+        return Deal.SHEET.equals(sheet.provider()) && direct.hasOriginalLink()
+                && sheet.key().endsWith("-" + direct.source().toLowerCase(Locale.ROOT) + "-" + direct.boardId());
     }
 
     private static String digest(List<Row> rows, int part, int parts, LocalDateTime now) {
