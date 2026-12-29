@@ -478,10 +478,10 @@ class HotdealPipelineTest {
         assertThat(count("HOTDEAL_ITEM")).isEqualTo(32);
         assertThat(count("HOTDEAL_ITEM WHERE is_fallback")).isZero();
         assertThat(queueAt(21)).isOne();
-        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(10);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(15);
         assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isZero();
         assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
-                .contains("31건 중 최신 10건", "$핫딜");
+                .contains("31건 중 최신 15건", "$핫딜 0 10");
         collector.collect(NOW.plusMinutes(26));
         assertThat(queueAt(27)).isZero();
         verify(client).get(cursor("p2"), null);
@@ -760,9 +760,29 @@ class HotdealPipelineTest {
                 NOW.plusMinutes(15), HotdealStore.State.NEW, publish, null);
         assertThat(queueAt(18)).isZero();
         assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isOne();
-        assertThat(queueAt(42)).isOne();
-        assertThat(queueAt(72)).isZero();
+        assertThat(queueAt(22)).isOne();
+        assertThat(queueAt(32)).isZero();
         assertThat(count("MATTERMOST_OUTBOX WHERE category='hotdeal-digest'")).isEqualTo(2);
+    }
+
+    @Test
+    void eachTenMinuteWindowCanPublishOnceEvenWithinTheSameHalfHour() {
+        settings.setChannelEnabled(true);
+        var publish = new HotdealStore.Publication(false, false, true, false);
+        for (int minute : List.of(20, 30, 40)) {
+            var seen = NOW.plusMinutes(minute);
+            store.snapshot("SHEET", List.of(searchDeal("d" + minute, "상품 " + minute, seen, false)),
+                    seen, HotdealStore.State.NEW, publish, null);
+            assertThat(queueAt(minute + 2)).isOne();
+            assertThat(HotdealDigest.id(seen.plusMinutes(9).plusSeconds(59))).isEqualTo(HotdealDigest.id(seen));
+            assertThat(queueAt(minute + 9)).isZero();
+            assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX WHERE id=?", String.class,
+                    HotdealDigest.id(seen))).contains("**새 핫딜 1건** · 12-29 " + seen.plusMinutes(2).toLocalTime()
+                    + " 기준 · 10분 간격\n\n| 게시 시각 | 상품 | 가격 | 배송비 | 판매처 | 원장 API | 출처 |",
+                    "| " + seen.toLocalTime() + " | [상품 " + minute + "]", "`$핫딜 0 10`");
+        }
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(3);
+        assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(3);
     }
 
     @Test

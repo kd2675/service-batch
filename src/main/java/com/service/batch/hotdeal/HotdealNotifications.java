@@ -29,6 +29,7 @@ import static com.service.batch.utils.MattermostTable.link;
 @RequiredArgsConstructor
 public class HotdealNotifications {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm");
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private final HotdealStore store;
     private final HotdealSettings settings;
     private final HotdealAlimEntityREP subscriptions;
@@ -78,12 +79,12 @@ public class HotdealNotifications {
             var rows = entry.getValue();
             if (!target.dm()) {
                 // One bounded post even on catch-up. Overflow remains searchable and never creates a burst.
-                int length = Math.min(10, rows.size());
+                int length = Math.min(HotdealDigest.MAX_ITEMS, rows.size());
                 String message;
                 List<Row> batch;
                 do {
                     batch = rows.subList(0, length--);
-                    message = digest(batch, rows.size());
+                    message = digest(batch, rows.size(), now);
                 } while (message.length() > 15000 && length > 0);
                 if (message.length() > 15000) throw new IllegalStateException("Oversized hotdeal digest");
                 String id = outbox.enqueueDigest(now, batch.stream().anyMatch(row -> row.item().fallback()), message);
@@ -140,17 +141,18 @@ public class HotdealNotifications {
                 && !left.merchant().isBlank() && left.merchant().equalsIgnoreCase(right.merchant());
     }
 
-    private static String digest(List<Row> rows, int total) {
+    private static String digest(List<Row> rows, int total, LocalDateTime now) {
         String count = rows.size() == total ? total + "건" : total + "건 중 최신 " + rows.size() + "건";
-        return "**새 핫딜 " + count + "**\n\n" + render(rows, false)
-                + "\n\n한국시간 기준 · 전체 목록은 봇 채널에서 `$핫딜` · 가격과 판매 여부는 원문에서 확인해 주세요.";
+        return "**새 핫딜 " + count + "** · " + TIME.format(now) + " 기준 · " + HotdealDigest.INTERVAL_MINUTES
+                + "분 간격\n\n" + render(rows, false)
+                + "\n\n한국시간 · 봇 채널에서 더 보기 `$핫딜 0 10` · 가격과 판매 여부는 원문에서 확인해 주세요.";
     }
 
     static String render(List<Row> rows, boolean dm) {
         var table = table(dm);
         for (Row row : rows) {
             Deal deal = row.item().deal();
-            append(table, deal, dm ? row.keyword() : TIME.format(deal.postedAt()));
+            append(table, deal, dm ? row.keyword() : CLOCK.format(deal.postedAt()));
         }
         return table.render();
     }
@@ -162,7 +164,7 @@ public class HotdealNotifications {
     }
 
     private static MattermostTable table(boolean dm) {
-        return new MattermostTable(center(dm ? "키워드" : "시각"), left("상품"), right("가격"), right("배송비"),
+        return new MattermostTable(center(dm ? "키워드" : "게시 시각"), left("상품"), right("가격"), right("배송비"),
                 center("판매처"), center("원장 API"), center("출처"));
     }
 

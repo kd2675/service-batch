@@ -148,13 +148,14 @@ public class MattermostOutbox implements HealthIndicator {
             int claimed = jdbc.update("""
                     UPDATE MATTERMOST_OUTBOX SET state='SENDING', lease_until=TIMESTAMPADD(SECOND, 120, CURRENT_TIMESTAMP(6))
                     WHERE id=? AND state='QUEUED' AND not_before <= CURRENT_TIMESTAMP(6)
-                      AND created_at >= TIMESTAMPADD(MINUTE, -15, CURRENT_TIMESTAMP(6))
+                      AND created_at > TIMESTAMPADD(MINUTE, ?, CURRENT_TIMESTAMP(6))
                       AND EXISTS (SELECT 1 FROM HOTDEAL_DELIVERY WHERE outbox_id=?)
                       AND NOT EXISTS (
                         SELECT 1 FROM HOTDEAL_DELIVERY d LEFT JOIN HOTDEAL_ITEM i ON i.id=d.item_id
                         WHERE d.outbox_id=? AND (d.channel_id<>? OR i.id IS NULL OR i.is_expired=TRUE
                           OR (i.is_fallback=TRUE AND NOT ?) OR i.posted_at < ? OR i.posted_at > ?))
-                    """, delivery.id(), delivery.id(), delivery.id(), delivery.channel(),
+                    """, delivery.id(), HotdealDigest.matches(delivery.category()) ? -HotdealDigest.INTERVAL_MINUTES : -15,
+                    delivery.id(), delivery.id(), delivery.channel(),
                     delivery.category().startsWith("hotdeal-fallback"), now.minusHours(1), now);
             if (claimed == 1) return true;
         }

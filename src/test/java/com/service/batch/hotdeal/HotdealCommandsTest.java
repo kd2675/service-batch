@@ -5,6 +5,7 @@ import com.service.batch.service.webhook.api.act.WebhookCTR;
 import com.service.batch.service.webhook.api.biz.WebhookSVCImpl;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
+import com.service.batch.service.webhook.api.vo.WebhookEnum;
 import com.service.batch.utils.MattermostResetState;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.MattermostUtilImpl;
@@ -158,6 +159,18 @@ class HotdealCommandsTest {
         assertThat(publicReply("$핫딜상태")).contains("부분 수집", "13:40", "루리웹, 클리앙", "호출 제한",
                 "14:50 이후 재시도", "접근 제한", "미완료 페이지 구간 2개", "자동 DM은 꺼져", "핫딜시트 | 뽐뿌 | 4건", "우주딜 | 미확인 | 2건",
                 "직접 수집 | 루리웹 | 1건");
+    }
+
+    @Test
+    void statusIncludesTheChannelIntervalAndCapWhenTheOutboxIsReady() {
+        settings.setChannelEnabled(true);
+        var factory = new StaticListableBeanFactory();
+        factory.addBean("outbox", mock(MattermostOutbox.class));
+        var commands = new HotdealCommands(store, settings, rules, factory.getBeanProvider(MattermostOutbox.class), messages);
+        var request = new WebhookDTO();
+        request.setUserId(MemberEnum.YONG.getUserTokenId());
+        commands.execute(WebhookEnum.COMMAND_605, "", request);
+        verify(messages).sendWebhookChannel(contains("10분마다 최대 1개 · 요약당 최대 15건"), same(request));
     }
 
     @Test

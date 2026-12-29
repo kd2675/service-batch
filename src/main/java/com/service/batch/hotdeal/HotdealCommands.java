@@ -121,7 +121,8 @@ public class HotdealCommands {
         return "**핫딜 수집 상태** · 한국시간\n\n" + routes
                 + "\n\n**최근 24시간 신규 저장**\n\n" + (origins.isEmpty() ? "신규 저장 내역이 없습니다." : breakdown.render())
                 + "\n\n미완료 페이지 구간 " + store.gapCount() + "개 · 채널 자동 발송 "
-                + (ready(false) ? "예약 가능 · 30분 구간당 요약 1개까지" : "꺼짐")
+                + (ready(false) ? "예약 가능 · " + HotdealDigest.INTERVAL_MINUTES + "분마다 최대 1개 · 요약당 최대 "
+                    + HotdealDigest.MAX_ITEMS + "건" : "꺼짐")
                 + "\n채널 요약 정리 " + (settings.isRemovePostsEnabled()
                     ? settings.getRetentionHours() + "시간 후 · 보호 글 제외" : "자동 삭제 꺼짐")
                 + "\n" + dmStatus();
