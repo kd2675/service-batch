@@ -58,13 +58,14 @@ public class HotdealNotifications {
         }
 
         var skipped = new ArrayList<HotdealStore.Duplicate>();
+        var products = store.verifiedProducts();
         Map<String, List<Seen>> recent = new HashMap<>();
         for (var sent : store.recentlyQueued(now, pending)) {
             recent.computeIfAbsent(sent.channel(), key -> new ArrayList<>())
-                    .add(new Seen(sent.id(), new HotdealMatch(sent.deal()), sent.exactOnly()));
+                    .add(new Seen(sent.id(), HotdealMatch.resolve(sent.deal(), products), sent.exactOnly()));
         }
         int deliveries = queueChannel(pending, recent.getOrDefault(HotdealDigest.CHANNEL, List.of()),
-                skipped, outbox, now);
+                products, skipped, outbox, now);
         var grouped = new LinkedHashMap<Target, List<Row>>();
         List<Rule> rules = pending.stream().anyMatch(Item::dm) ? rules() : List.of();
         int matches = 0;
@@ -75,7 +76,7 @@ public class HotdealNotifications {
                 if (!HotdealQuery.matches(item.deal(), rule.terms()) || !recipients.add(rule.channel())) continue;
                 matches++;
                 var seen = recent.computeIfAbsent(rule.channel(), key -> new ArrayList<>());
-                var candidate = new Seen(item.id(), new HotdealMatch(item.deal()));
+                var candidate = new Seen(item.id(), HotdealMatch.resolve(item.deal(), products));
                 if (duplicate(candidate, seen, true, skipped) >= 0) continue;
                 seen.add(candidate);
                 var target = new Target(rule.channel(), item.fallback());
@@ -118,7 +119,7 @@ public class HotdealNotifications {
         return found;
     }
 
-    private int queueChannel(List<Item> pending, List<Seen> recent,
+    private int queueChannel(List<Item> pending, List<Seen> recent, Map<String, String> products,
                              List<HotdealStore.Duplicate> skipped, MattermostOutbox outbox, LocalDateTime now) {
         var candidates = pending.stream().filter(Item::channel).sorted(Comparator.comparing(Item::fallback)).toList();
         if (candidates.isEmpty()) return 0;
@@ -126,7 +127,7 @@ public class HotdealNotifications {
         var batchKeys = new ArrayList<Seen>();
         for (var item : candidates) {
             Deal deal = item.deal();
-            var candidate = new Seen(item.id(), new HotdealMatch(deal));
+            var candidate = new Seen(item.id(), HotdealMatch.resolve(deal, products));
             if (duplicate(candidate, recent, false, skipped) >= 0) continue;
             int match = duplicate(candidate, batchKeys, false, skipped);
             if (match < 0) {

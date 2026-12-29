@@ -294,6 +294,18 @@ class HotdealStore {
                 channel, now.minusHours(24), dm, now.minusHours(1), fallback, now);
     }
 
+    // A sheet row may have won the channel slot while the other ledger carries the
+    // purchase ID. Only bridge identical board posts with one unambiguous product.
+    Map<String, String> verifiedProducts() {
+        var result = new LinkedHashMap<String, String>();
+        jdbc.query("""
+                SELECT post_key, MIN(product_key) FROM HOTDEAL_ITEM
+                WHERE post_key IS NOT NULL AND product_key IS NOT NULL AND provider='UJU'
+                GROUP BY post_key HAVING COUNT(DISTINCT product_key)=1
+                """, rs -> { result.put(rs.getString(1), rs.getString(2)); });
+        return result;
+    }
+
     List<Sent> recentlyQueued(LocalDateTime now, List<Item> candidates) {
         // Long-lived identity matches are independent of price. Looser comparisons only use
         // the channel's 24 h / each DM's 2 h history; older rows must not seed title matches.

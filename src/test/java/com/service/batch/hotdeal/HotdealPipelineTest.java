@@ -1041,6 +1041,37 @@ class HotdealPipelineTest {
     }
 
     @Test
+    void aVerifiedPurchaseIdJoinsAcrossLedgerCopiesButCannotErasePackOrModelDifferences() {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        String text = "오리온 다이제샌드 초코스프레드";
+        var sheet = filter("snack-ppomppu-601",text+" x 12개",13600,"G마켓");
+        var pub = new HotdealStore.Publication(false,false,true,false);
+        var other = new HotdealStore.Publication(true,false,true,false);
+        store.snapshot("SHEET", List.of(sheet), NOW, HotdealStore.State.NEW,pub,null);
+        assertThat(queueAt(2)).isOne();
+        var peer = new Deal("UJU","603","PPOMPPU",sheet.title(),"https://ujudeal.com/deal/603",
+                "KRW",sheet.price(),sheet.shipping(),"G마켓","",NOW,false,null,DealSource.PPOMPPU.link("601"),
+                "gmarket:3270408131");
+        var next = new Deal("UJU","604","ARCALIVE","[지마켓] "+text+" 12개 (13,600원/무료)",
+                "https://ujudeal.com/deal/604","KRW",sheet.price(),sheet.shipping(),"G마켓","",NOW,false,
+                null,DealSource.ARCALIVE.link("923"),peer.productKey());
+        assertThat(HotdealNotifications.same(sheet,next)).isFalse();
+        store.snapshot("UJU",List.of(peer,next),NOW.plusMinutes(5),HotdealStore.State.NEW,other,null);
+        assertThat(queueAt(7)).isZero();
+        assertThat(count("HOTDEAL_DUPLICATE WHERE reason='PRODUCT'")).isOne();
+        assertThat(count("HOTDEAL_DUPLICATE WHERE reason='POST'")).isOne();
+        for (String variant : List.of(text+" 24개", text+" 12봉", text+" 바닐라 12개", text+" 12개 회원전용")) {
+            assertThat(HotdealNotifications.same(peer,filter("alt",variant,13600,"G마켓")
+                    .withProduct(peer.productKey()))).isFalse();
+        }
+        var changed = new Deal("UJU","605","PPOMPPU",sheet.title(),"https://ujudeal.com/deal/605",
+                "KRW",sheet.price(),sheet.shipping(),"G마켓","",NOW,false,null,peer.originUrl(),"gmarket:999");
+        store.snapshot("UJU",List.of(changed),NOW.plusMinutes(10),HotdealStore.State.NEW,other,null);
+        assertThat(store.verifiedProducts()).doesNotContainKey(sheet.postKey());
+    }
+
+    @Test
     void priceEditsAndLaterCopiesNeverRearmTheSamePostEvenOutsideLooseComparisonWindow() {
         settings.setChannelEnabled(true);
         settings.setDmEnabled(true);
