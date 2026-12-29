@@ -35,7 +35,7 @@ class WebhookNewsCommandsTest {
     private final RecentNewsSearch search = mock(RecentNewsSearch.class);
     private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, mock(MusicSVC.class),
             search, mock(LottoService.class), mock(IndexReport.class),
-            mock(MarketReport.class), mock(StockReport.class), mock(NewsTrends.class), mock(FlowReport.class));
+            mock(MarketReport.class), mock(StockReport.class), mock(NewsTrends.class), mock(FlowReport.class), null);
 
     @ParameterizedTest
     @ValueSource(strings = {"$scn", "$scni 키워드", "$scnd 3", "$subscribeNews", "$subscribeNewsIns 키워드", "$subscribeNewsDel 3"})

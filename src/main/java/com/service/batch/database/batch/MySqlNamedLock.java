@@ -100,7 +100,7 @@ public class MySqlNamedLock {
         try {
             acquired = execute(connection, "SELECT GET_LOCK(?, 5)", lockName);
             if (!acquired) {
-                log.warn("Timed out waiting for the news insert lock: waitMs={}",
+                log.warn("Timed out waiting for named lock {}: waitMs={}", lockName,
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStartedAt));
                 throw new LockTimeoutException();
             }
@@ -111,7 +111,7 @@ public class MySqlNamedLock {
                     releaseAndClose(connection, lockName);
                     long heldMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - acquiredAt);
                     if (heldMillis >= 2_000) {
-                        log.warn("News insert lock released: holdMs={} transactionStatus={}", heldMillis, status);
+                        log.warn("Named lock {} released: holdMs={} transactionStatus={}", lockName, heldMillis, status);
                     }
                 }
             });
@@ -127,7 +127,7 @@ public class MySqlNamedLock {
 
     public static final class LockTimeoutException extends SQLTransientException {
         private LockTimeoutException() {
-            super("Timed out waiting for the news insert lock");
+            super("Timed out waiting for a MySQL named lock");
         }
     }
 

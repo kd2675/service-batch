@@ -10,6 +10,8 @@ public interface MattermostUtil {
 
     ResponseEntity<MattermostPostVO> sendWebhookChannel(String message, WebhookDTO webhookDTO);
 
+    ResponseEntity<MattermostPostVO> sendWebhookDirect(String message, WebhookDTO webhookDTO);
+
     ResponseEntity<MattermostPostVO> sendBotChannel(String message);
 
     ResponseEntity<MattermostPostVO> sendCoinChannel(String message);

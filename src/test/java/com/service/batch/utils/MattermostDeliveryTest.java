@@ -1,6 +1,7 @@
 package com.service.batch.utils;
 
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
+import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.enums.ChannelEnum;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
@@ -36,6 +37,55 @@ class MattermostDeliveryTest {
             request.setWebhookType(type);
             assertThat(sender.sendWebhookChannel("테스트", request).getBody().getId()).isEqualTo("reply");
         }
+        server.verify();
+    }
+
+    @Test
+    void personalRepliesUseOnlyTheDirectChannelForTheWebhookUserAndConfirmOnce() throws Exception {
+        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test", "test-only");
+        var member = MemberEnum.YONG;
+        var request = new com.fasterxml.jackson.databind.ObjectMapper().readValue("""
+                {"user_id":"%s","user_name":"another","channel_id":"untrusted","webhookType":"bob"}
+                """.formatted(member.getUserTokenId()), WebhookDTO.class);
+        server.expect(requestTo("http://mattermost.test/api/v4/posts"))
+                .andExpect(jsonPath("$.channel_id").value(member.getDirectChannelId()))
+                .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"id\":\"dm\",\"channel_id\":\"" + member.getDirectChannelId() + "\",\"message\":\"개인 응답\"}"));
+        sender.sendWebhookDirect("개인 응답", request);
+        assertThat(request.getDelivery()).isEqualTo(WebhookDTO.Delivery.CONFIRMED);
+        assertThatThrownBy(() -> sender.sendWebhookDirect("개인 응답", request)).isInstanceOf(MattermostUnconfirmedException.class);
+        for (String id : new String[]{null, "unknown", member.getUserId(), MemberEnum.SYSTEM.getUserTokenId()}) {
+            var unknown = new WebhookDTO();
+            unknown.setUserId(id);
+            assertThatThrownBy(() -> sender.sendWebhookDirect("개인 응답", unknown)).isInstanceOf(IllegalArgumentException.class);
+        }
+        server.verify();
+    }
+
+    @Test
+    void unconfirmedDmDoesNotFallBackToTheSharedChannel() {
+        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test", "test-only");
+        var request = new WebhookDTO();
+        request.setUserId(MemberEnum.YONG.getUserTokenId());
+        request.setWebhookType("bot");
+        server.expect(requestTo("http://mattermost.test/api/v4/posts"))
+                .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON).body("{}"));
+        assertThatThrownBy(() -> sender.sendWebhookDirect("개인 응답", request)).isInstanceOf(MattermostUnconfirmedException.class);
+        assertThat(request.getDelivery()).isEqualTo(WebhookDTO.Delivery.UNCONFIRMED);
+        assertThatThrownBy(() -> sender.sendWebhookChannel("개인 응답", request)).isInstanceOf(MattermostUnconfirmedException.class);
+        server.verify();
+    }
+
+    @Test
+    void privateCommandFailuresDoNotResetSharedChannels() {
+        var points = mock(com.service.batch.database.batch.repository.ResetPointREP.class);
+        var sender = new MattermostUtilImpl(http, points, reset, "http://mattermost.test", "test-only");
+        var request = new WebhookDTO();
+        request.setUserId(MemberEnum.WOO.getUserTokenId());
+        server.expect(requestTo("http://mattermost.test/api/v4/posts")).andRespond(withStatus(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> sender.sendWebhookDirect("개인 응답", request))
+                .isInstanceOf(org.springframework.web.client.HttpClientErrorException.class);
+        org.mockito.Mockito.verifyNoInteractions(points);
         server.verify();
     }
 

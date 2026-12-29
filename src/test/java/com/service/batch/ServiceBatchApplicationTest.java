@@ -5,11 +5,14 @@ import com.service.batch.cron.writer.NewsWriter;
 import com.service.batch.hotdeal.HotdealClient;
 import com.service.batch.hotdeal.HotdealSettings;
 import com.service.batch.database.batch.MySqlNamedLock;
+import com.service.batch.database.crawling.repository.HotdealAlimEntityREP;
 import com.service.batch.database.crawling.entity.NewsEntity;
 import com.service.batch.database.crawling.repository.MusicREP;
 import com.service.batch.database.crawling.repository.NewsREP;
 import com.service.batch.service.webhook.api.biz.MusicSVCImpl;
+import com.service.batch.service.webhook.api.biz.WebhookCMD;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
+import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.MattermostUtil;
 import org.springframework.http.ResponseEntity;
 import org.junit.jupiter.api.Test;
@@ -87,6 +90,62 @@ class ServiceBatchApplicationTest {
     private MySqlNamedLock namedLock;
     @MockBean
     private HotdealClient hotdealClient;
+    @MockBean
+    private MattermostUtil webhookMessages;
+
+    @Test
+    void hotdealRulesAreOwnedByTheWebhookAuthorAndCommitBeforeReplying() throws Exception {
+        var settings = context.getBean(HotdealSettings.class);
+        var rules = context.getBean(HotdealAlimEntityREP.class);
+        var commands = context.getBean(WebhookCMD.class);
+        var first = MemberEnum.YONG;
+        var second = MemberEnum.WOO;
+        var replies = new java.util.ArrayList<String>();
+        doAnswer(call -> {
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            replies.add(call.getArgument(0, String.class));
+            return null;
+        }).when(webhookMessages).sendWebhookDirect(any(), any());
+        doAnswer(call -> {
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            return null;
+        }).when(namedLock).holdUntilTransactionCompletes(any());
+        java.util.function.BiFunction<MemberEnum, String, String> ask = (author, text) -> {
+            var request = new WebhookDTO();
+            request.setUserId(author.getUserTokenId());
+            request.setUserName(second.getUserId());
+            request.setText(text);
+            int before = replies.size();
+            commands.cmdCall(request);
+            assertThat(replies).hasSize(before + 1);
+            return replies.getLast();
+        };
+        settings.setEnabled(true);
+        try {
+            assertThat(ask.apply(first, "$hi SSD, 뽐뿌 " + second.getTarget())).contains("본인");
+            assertThat(ask.apply(first, "$hi SSD, 뽐뿌 " + first.getTarget())).contains("등록 완료", "자동 DM은 꺼져");
+            assertThat(ask.apply(first, "$핫딜등록 뽐뿌,ssd")).contains("이미 등록");
+            var saved = rules.findByTargetAndSendYn(first.getTarget(), "n");
+            assertThat(saved).hasSize(1);
+            long id = saved.getFirst().getId();
+            assertThat(ask.apply(second, "$hl " + first.getTarget())).contains("본인").doesNotContain("SSD");
+            assertThat(ask.apply(second, "$hd " + id)).contains("찾을 수 없습니다").doesNotContain("SSD");
+            assertThat(ask.apply(first, "$핫딜목록")).contains("SSD", "1/10", Long.toString(id));
+            for (int i = 1; i < 10; i++) assertThat(ask.apply(first, "$핫딜알림 상품 " + i)).contains("등록 완료");
+            assertThat(ask.apply(first, "$hi 초과")).contains("최대 10개");
+            assertThat(ask.apply(first, "$hi SSD,뽐뿌")).contains("이미 등록");
+            assertThat(ask.apply(first, "$핫딜해제 " + id)).contains("해제했습니다");
+            assertThat(ask.apply(first, "$hd " + id)).contains("찾을 수 없습니다");
+            assertThat(rules.findById(id).orElseThrow().getSendYn()).isEqualTo("y");
+            assertThat(ask.apply(first, "$hl")).contains("9/10").doesNotContain("SSD");
+            assertThat(ask.apply(first, "$핫딜알림 재등록")).contains("등록 완료");
+            verify(namedLock, org.mockito.Mockito.atLeastOnce()).holdUntilTransactionCompletes("service-batch:hotdeal-rule:" + first.getId());
+            org.mockito.Mockito.verify(webhookMessages, org.mockito.Mockito.never()).sendWebhookChannel(any(), any());
+            org.mockito.Mockito.verifyNoInteractions(hotdealClient);
+        } finally {
+            settings.setEnabled(false);
+        }
+    }
 
     @Test
     void hotdealJobsUseIsolatedSnapshotsWithoutNetworkTransactionsOrShadowDeliveries() throws Exception {

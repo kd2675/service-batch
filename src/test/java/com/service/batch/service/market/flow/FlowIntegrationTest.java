@@ -81,7 +81,7 @@ class FlowIntegrationTest {
         var server = MockRestServiceServer.bindTo(http).build();
         var mattermost = new MattermostUtilImpl(http, null, mock(MattermostResetState.class),
                 "https://mattermost.invalid", "fake-token");
-        var commands = new WebhookSVCImpl(mattermost, null, null, null, null, null, null, null, reports);
+        var commands = new WebhookSVCImpl(mattermost, null, null, null, null, null, null, null, reports, null);
         var controller = new WebhookCTR(null, commands, mattermost);
         ReflectionTestUtils.setField(controller, "mattermostBotWebhookToken", "fake-inbound");
         var examples = Map.ofEntries(Map.entry("$개미", "개인 순매수 상위"), Map.entry("$외국인", "외국인 순매수 상위"),

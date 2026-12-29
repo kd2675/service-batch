@@ -66,6 +66,51 @@ class HotdealPipelineTest {
     }
 
     @Test
+    void queriesOnlyRecentUnexpiredRowsInStableOrderWithoutTreatingTermsAsWildcards() {
+        var items = List.of(
+                searchDeal("old", "SSD 2TB", NOW.minusDays(8), false),
+                searchDeal("future", "SSD 2TB", NOW.plusMinutes(1), false),
+                searchDeal("ended", "SSD 2TB", NOW, true),
+                searchDeal("first", "SSD 2TB", NOW.minusHours(2), false),
+                searchDeal("second", "SSD 2TB", NOW, false),
+                searchDeal("last", "sSd 2TB -20%_sale", NOW, false));
+        store.snapshot("SHEET", items, NOW, HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, false, false), null);
+        assertThat(store.search(HotdealQuery.parse("", false), NOW)).extracting(Deal::key)
+                .containsExactly("last", "second", "first");
+        assertThat(store.search(HotdealQuery.parse("뽐뿌,SSD 2TB,몰,디지털 0 1", false), NOW))
+                .extracting(Deal::key).containsExactly("last", "second");
+        assertThat(store.search(HotdealQuery.parse("ssd 1 1", false), NOW))
+                .extracting(Deal::key).containsExactly("second", "first");
+        assertThat(store.search(HotdealQuery.parse("20%_", false), NOW)).extracting(Deal::key).containsExactly("last");
+        assertThat(store.search(HotdealQuery.parse("SSD,루리웹", false), NOW)).isEmpty();
+        assertThat(store.search(HotdealQuery.parse("ssd' OR 1=1 --", false), NOW)).isEmpty();
+        verifyNoInteractions(messages, client);
+    }
+
+    private Deal searchDeal(String key, String title, LocalDateTime postedAt, boolean expired) {
+        return new Deal("SHEET", key, "PPOMPPU", title, "https://hotdealsheet.com/deal/" + key,
+                "KRW", null, null, "몰", "디지털", postedAt, expired);
+    }
+
+    @Test
+    void alertAndSearchShareAllConditionsAndAnInvalidLegacyRuleCannotMatchEverything() throws Exception {
+        settings.setDmEnabled(true);
+        subscribe("뽐뿌,ssd", ",");
+        healthy();
+        when(client.get(SHEET_API, null)).thenReturn(page(deal(1)),
+                page(deal(3), deal(2).replace("새 상품", "SSD 할인"), deal(1)));
+        collector.collect(NOW);
+        collector.collect(NOW.plusMinutes(10));
+        assertThat(store.search(HotdealQuery.parse("SSD,뽐뿌", false), NOW.plusMinutes(11)))
+                .extracting(Deal::key).containsExactly("item-ppomppu-2");
+        assertThat(queue()).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("SSD 할인", "뽐뿌,ssd").doesNotContain("새 상품");
+        verifyNoInteractions(messages);
+    }
+
+    @Test
     void disabledDoesNotRequireTablesOrTouchNetwork() throws Exception {
         settings.setEnabled(false);
         jdbc.execute("DROP TABLE HOTDEAL_SOURCE_STATE");

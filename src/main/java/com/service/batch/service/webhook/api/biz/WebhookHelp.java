@@ -48,8 +48,15 @@ final class WebhookHelp {
         }
         String aliases = command.names().filter(alias -> !alias.equals(name))
                 .map(alias -> "`" + alias + "`").collect(Collectors.joining(" · "));
-        if (aliases.isEmpty()) return out.toString();
-        return out.append("\n\n**별칭** ").append(aliases).toString();
+        if (!aliases.isEmpty()) out.append("\n\n**별칭** ").append(aliases);
+        if (command == WebhookEnum.COMMAND_600) {
+            out.append("\n\n**수집 상태와 내 알림**");
+            Arrays.stream(WebhookEnum.values())
+                    .filter(other -> other.getCategory() == Category.HOTDEALS && other != command)
+                    .forEach(other -> out.append("\n").append(summary(other)));
+            out.append("\n\n채널에 입력한 키워드는 참여자에게 보입니다. 자동 알림 설정은 `$핫딜상태`에서 확인하세요.");
+        }
+        return out.toString();
     }
 
     private static String line(String input, String description) {

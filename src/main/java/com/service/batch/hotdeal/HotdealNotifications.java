@@ -1,7 +1,6 @@
 package com.service.batch.hotdeal;
 
 import com.service.batch.cron.writer.MattermostOutbox;
-import com.service.batch.database.crawling.entity.HotdealAlimEntity;
 import com.service.batch.database.crawling.repository.HotdealAlimEntityREP;
 import com.service.batch.hotdeal.HotdealStore.Item;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
@@ -52,7 +51,7 @@ public class HotdealNotifications {
         if (outbox == null) {
             throw new IllegalStateException("Hotdeal notifications require batch.dispatch.enabled");
         }
-        List<HotdealAlimEntity> rules = pending.stream().anyMatch(Item::dm) ? subscriptions.findBySendYn("n") : List.of();
+        List<Rule> rules = pending.stream().anyMatch(Item::dm) ? rules() : List.of();
         var grouped = new LinkedHashMap<Target, List<Row>>();
         Map<String, List<Deal>> recent = new HashMap<>();
         for (var sent : store.recentlyQueued(now)) {
@@ -65,13 +64,9 @@ public class HotdealNotifications {
             }
             if (!item.dm()) continue;
             for (var rule : rules) {
-                String keyword = rule.getKeyword();
-                if (keyword == null || keyword.isBlank()) continue;
-                var deal = item.deal();
-                if (!deal.title().contains(keyword) && !deal.merchant().equals(keyword) && !deal.site().equals(keyword)) continue;
-                Arrays.stream(MemberEnum.values()).filter(member -> member.getTarget().equals(rule.getTarget()))
-                        .map(MemberEnum::getDirectChannelId).filter(id -> id != null && !id.isBlank()).findFirst()
-                        .ifPresent(id -> add(new Target(id, true, item.fallback()), new Row(item, keyword), grouped, recent));
+                if (HotdealQuery.matches(item.deal(), rule.terms())) {
+                    add(new Target(rule.channel(), true, item.fallback()), new Row(item, rule.keyword()), grouped, recent);
+                }
             }
         }
 
@@ -88,6 +83,20 @@ public class HotdealNotifications {
         }
         store.processed(pending);
         return deliveries;
+    }
+
+    private record Rule(String channel, String keyword, List<String> terms) {}
+
+    private List<Rule> rules() {
+        var result = new ArrayList<Rule>();
+        for (var rule : subscriptions.findBySendYn("n")) {
+            var terms = HotdealQuery.storedKeywords(rule.getKeyword());
+            if (terms.isEmpty()) continue;
+            Arrays.stream(MemberEnum.values()).filter(m -> m != MemberEnum.SYSTEM && m.getTarget().equals(rule.getTarget()))
+                    .map(MemberEnum::getDirectChannelId).filter(id -> id != null && !id.isBlank()).findFirst()
+                    .ifPresent(id -> result.add(new Rule(id, rule.getKeyword(), terms)));
+        }
+        return result;
     }
 
     private static void add(Target target, Row row, Map<Target, List<Row>> grouped, Map<String, List<Deal>> recent) {
@@ -114,15 +123,29 @@ public class HotdealNotifications {
     }
 
     static String render(List<Row> rows, boolean dm) {
-        var table = new MattermostTable(center(dm ? "키워드" : "시각"), left("상품"), right("가격"), right("배송비"),
-                center("판매처"), center("출처"));
+        var table = table(dm);
         for (Row row : rows) {
             Deal deal = row.item().deal();
-            table.row(dm ? row.keyword() : TIME.format(deal.postedAt()), link(deal.title(), deal.link()),
-                    amount(deal.price(), deal.currency()), BigDecimal.ZERO.equals(deal.shipping()) ? "무료" : amount(deal.shipping(), deal.currency()),
-                    deal.merchant(), deal.site());
+            append(table, deal, dm ? row.keyword() : TIME.format(deal.postedAt()));
         }
         return table.render();
+    }
+
+    static String results(List<Deal> deals) {
+        var table = table(false);
+        for (Deal deal : deals) append(table, deal, TIME.format(deal.postedAt()));
+        return table.render();
+    }
+
+    private static MattermostTable table(boolean dm) {
+        return new MattermostTable(center(dm ? "키워드" : "시각"), left("상품"), right("가격"), right("배송비"),
+                center("판매처"), center("출처"));
+    }
+
+    private static void append(MattermostTable table, Deal deal, String first) {
+        table.row(first, link(deal.title(), deal.link()), amount(deal.price(), deal.currency()),
+                BigDecimal.ZERO.equals(deal.shipping()) ? "무료" : amount(deal.shipping(), deal.currency()),
+                deal.merchant(), deal.site());
     }
 
     private static String amount(BigDecimal value, String currency) {

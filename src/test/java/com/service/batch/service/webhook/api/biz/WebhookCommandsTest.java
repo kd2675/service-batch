@@ -1,5 +1,6 @@
 package com.service.batch.service.webhook.api.biz;
 
+import com.service.batch.hotdeal.HotdealCommands;
 import com.service.batch.service.market.IndexReport;
 import com.service.batch.service.market.flow.FlowReport;
 import com.service.batch.service.market.MarketIndex;
@@ -38,7 +39,14 @@ class WebhookCommandsTest {
     private final StockReport stock = mock(StockReport.class);
     private final FlowReport flow = mock(FlowReport.class);
     private final NewsTrends trends = mock(NewsTrends.class);
-    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, indices, market, stock, trends, flow);
+    private final HotdealCommands hotdeals = mock(HotdealCommands.class);
+    private final WebhookSVCImpl webhook = new WebhookSVCImpl(mattermost, music, search, lotto, indices, market, stock, trends, flow, hotdeals);
+
+    @Test
+    void hotdealHelpConnectsSearchAndMyNotificationsWithoutExecutingEither() {
+        assertThat(helpReply("$도움말 핫딜")).contains("`$핫딜 뽐뿌,SSD 0 10`", "`$hs`", "`$hsa`",
+                "`$핫딜상태`", "`$핫딜알림 그래픽카드`", "`$핫딜목록`", "`$핫딜해제 12`", "참여자에게 보입니다");
+    }
 
     @Test
     void everyHelpAliasRoutesUnambiguously() {
@@ -213,8 +221,7 @@ class WebhookCommandsTest {
 
     @ParameterizedTest
     @NullAndEmptySource
-    @ValueSource(strings = {"  \t  ", "$hs", "$hsa", "$hi", "$hd", "$hl", "$hotdealSearch", "$hotdealSearchApi",
-            "$hotdealAlimIns", "$hotdealAlimDel", "$hotdealAlimList",
+    @ValueSource(strings = {"  \t  ", "$핫딜알림전부삭제", "$hotdealSearchApi2",
             "$playlist", "$pl", "$playlistAdd 1", "$pad 1", "$playlistRemove 1", "$prm 1",
             "$watch", "$w", "$watchList", "$wl", "$watchAdd '영화' 10", "$wad '영화' 10",
             "$watchY 2", "$wy 2", "$watchRemove 2", "$wrm 2"})
@@ -224,7 +231,21 @@ class WebhookCommandsTest {
         webhook.cmdCall(request);
 
         verify(mattermost).sendWebhookChannel("잘못된 입력입니다. 설명을 보시려면 [$c]를 입력해주세요", request);
-        verifyNoInteractions(music, search, lotto);
+        verifyNoInteractions(music, search, lotto, hotdeals);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = WebhookEnum.class, names = {"COMMAND_600", "COMMAND_602", "COMMAND_603", "COMMAND_604", "COMMAND_605"})
+    void allHotdealAliasesRouteOnceWithTheSameRequester(WebhookEnum command) {
+        for (String alias : command.names().toList()) {
+            var request = request(alias + "\tSSD,뽐뿌 0 5");
+            request.setUserId("requester");
+            webhook.cmdCall(request);
+            verify(hotdeals).execute(command, "SSD,뽐뿌 0 5", request);
+            assertThat(request.getUserId()).isEqualTo("requester");
+        }
+        verifyNoMoreInteractions(hotdeals);
+        verifyNoInteractions(mattermost, music, search);
     }
 
     @ParameterizedTest
@@ -237,6 +258,7 @@ class WebhookCommandsTest {
                         "**뉴스**", "`$뉴스 반도체`", "`$이슈`", "`$급상승`",
                         "**주식**", "`$코스피`", "`$나스닥`", "`$미국공포탐욕지수`", "`$한국공포탐욕지수`", "`$VIX`", "`$VKOSPI`", "`$주식 삼성전자`", "`$급등`",
                         "**환율·귀금속**", "`$환율`", "`$금`",
+                        "**핫딜**", "`$핫딜`", "`$핫딜상태`", "`$핫딜알림 그래픽카드`", "`$핫딜목록`", "`$핫딜해제 12`",
                         "**음악**", "`$음악`", "`$음악검색 아이유 밤편지`", "`$음악재생 561`",
                         "**게임·로또**", "`$가위바위보 4`", "`$주사위`", "`$로또`")
                 .doesNotContain("$kospi", "$ㅡㄴ", "$ㄱ네", "$코스피 30", "$hotdeal", "$playlist", "$watch");
@@ -282,7 +304,7 @@ class WebhookCommandsTest {
         webhook.cmdCall(request);
         verify(mattermost).sendWebhookChannel(message.capture(), eq(request));
         verifyNoMoreInteractions(mattermost);
-        verifyNoInteractions(music, search, lotto, indices, market, stock, trends, flow);
+        verifyNoInteractions(music, search, lotto, indices, market, stock, trends, flow, hotdeals);
         return message.getValue();
     }
 

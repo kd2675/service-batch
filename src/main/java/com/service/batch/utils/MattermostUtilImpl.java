@@ -4,6 +4,7 @@ package com.service.batch.utils;
 import com.service.batch.database.batch.entity.ResetPointEntity;
 import com.service.batch.database.batch.repository.ResetPointREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
+import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.enums.ChannelEnum;
 import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
@@ -50,6 +51,10 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     @Override
     public ResponseEntity<MattermostPostVO> send(String message, String channelId) {
+        return post(message, channelId, true);
+    }
+
+    private ResponseEntity<MattermostPostVO> post(String message, String channelId, boolean trackReset) {
         if (mattermostResetState.isResetting(channelId)) {
             throw new MattermostResetBlockedException(channelId);
         }
@@ -78,6 +83,11 @@ public class MattermostUtilImpl implements MattermostUtil {
             }
             return response;
         } catch (HttpClientErrorException | HttpServerErrorException e) {
+            // A failed private command reply must not contribute to a reset of unrelated channels.
+            if (!trackReset) {
+                log.warn("Mattermost direct command reply failed status={}", e.getStatusCode().value());
+                throw e;
+            }
             log.error("mattermost send error -> {}", e.toString());
 
             ResetPointEntity resetPointEntity = ResetPointEntity.builder()
@@ -93,9 +103,20 @@ public class MattermostUtilImpl implements MattermostUtil {
     @Override
     public ResponseEntity<MattermostPostVO> sendWebhookChannel(String message, WebhookDTO webhookVO) {
         String channel = ChannelEnum.webhookChannel(webhookVO.getWebhookType()).getValue();
+        return reply(message, webhookVO, channel, true);
+    }
+
+    @Override
+    public ResponseEntity<MattermostPostVO> sendWebhookDirect(String message, WebhookDTO webhookVO) {
+        String channel = MemberEnum.requester(webhookVO.getUserId()).map(MemberEnum::getDirectChannelId)
+                .orElseThrow(() -> new IllegalArgumentException("No direct channel for this requester"));
+        return reply(message, webhookVO, channel, false);
+    }
+
+    private ResponseEntity<MattermostPostVO> reply(String message, WebhookDTO webhookVO, String channel, boolean trackReset) {
         if (webhookVO.getDelivery() != WebhookDTO.Delivery.NOT_SENT) throw new MattermostUnconfirmedException();
         try {
-            var response = send(message, channel);
+            var response = post(message, channel, trackReset);
             webhookVO.confirmDelivery();
             return response;
         } catch (HttpClientErrorException rejected) {

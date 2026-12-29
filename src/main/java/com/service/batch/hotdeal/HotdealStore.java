@@ -176,6 +176,42 @@ class HotdealStore {
     record Item(long id, Deal deal, boolean fallback, boolean channel, boolean dm) {}
     record Sent(String channel, Deal deal) {}
 
+    List<Deal> search(HotdealQuery query, LocalDateTime now) {
+        var sql = new StringBuilder("""
+                SELECT * FROM HOTDEAL_ITEM
+                WHERE is_expired=FALSE AND posted_at BETWEEN ? AND ?
+                """);
+        var args = new ArrayList<Object>();
+        args.add(now.minusDays(7));
+        args.add(now);
+        for (String term : query.terms()) {
+            // LOCATE keeps wildcards such as '%' and '_' literal, also on the binary MySQL collation.
+            sql.append(" AND (LOCATE(?,LOWER(title))>0 OR LOWER(merchant)=? OR LOWER(category)=? OR source_site=?)");
+            args.addAll(List.of(term, term, term, HotdealQuery.source(term)));
+        }
+        sql.append(" ORDER BY posted_at DESC, id DESC LIMIT ? OFFSET ?");
+        args.add(query.size() + 1);
+        args.add(query.page() * query.size());
+        return jdbc.query(sql.toString(), (rs, index) -> read(rs), args.toArray());
+    }
+
+    record Feed(String name, String result, LocalDateTime attempt, LocalDateTime success,
+                LocalDateTime retry, String stale) {}
+
+    List<Feed> feeds() {
+        return jdbc.query("""
+                SELECT feed, result, last_attempt_at, last_success_at,
+                       CASE WHEN failure_count > 0 THEN next_attempt_at END, stale_sources
+                FROM HOTDEAL_SOURCE_STATE ORDER BY feed
+                """, (rs, index) -> new Feed(rs.getString(1), rs.getString(2),
+                rs.getObject(3, LocalDateTime.class), rs.getObject(4, LocalDateTime.class),
+                rs.getObject(5, LocalDateTime.class), rs.getString(6)));
+    }
+
+    int gapCount() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM HOTDEAL_SHEET_GAP", Integer.class);
+    }
+
     List<Item> pending(LocalDateTime now, boolean channel, boolean dm, boolean fallback) {
         return jdbc.query("""
                 SELECT * FROM HOTDEAL_ITEM WHERE ((channel_pending=TRUE AND ?) OR (dm_pending=TRUE AND ?))

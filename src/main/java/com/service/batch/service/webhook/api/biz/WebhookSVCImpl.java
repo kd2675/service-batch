@@ -2,6 +2,7 @@ package com.service.batch.service.webhook.api.biz;
 
 
 import com.service.batch.database.crawling.entity.NewsEntity;
+import com.service.batch.hotdeal.HotdealCommands;
 import com.service.batch.service.market.IndexReport;
 import com.service.batch.service.market.flow.FlowReport;
 import com.service.batch.service.market.MarketIndex;
@@ -47,6 +48,7 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
     private final StockReport stock;
     private final NewsTrends trends;
     private final FlowReport flow;
+    private final HotdealCommands hotdeals;
 
     @Override
     public void notRun(WebhookDTO webhookDTO){
@@ -114,6 +116,8 @@ public class WebhookSVCImpl implements WebhookCMD, WebhookSVC {
             case COMMAND_206 -> noArgs(parts[0], arguments, market::gold);
             case COMMAND_207 -> request -> mattermostUtil.sendWebhookChannel(
                     arguments.isEmpty() ? market.movers() : market.movers(arguments), request);
+            case COMMAND_600, COMMAND_602, COMMAND_603, COMMAND_604, COMMAND_605 ->
+                    request -> hotdeals.execute(command.get(), arguments, request);
             case COMMAND_501 -> request -> mattermostUtil.sendWebhookChannel(Dice.roll(arguments), request);
             case COMMAND_300 -> musicSVC::music;
             case COMMAND_301 -> musicSVC::musicSearch;

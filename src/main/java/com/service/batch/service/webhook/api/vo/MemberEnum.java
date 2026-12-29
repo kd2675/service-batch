@@ -3,6 +3,9 @@ package com.service.batch.service.webhook.api.vo;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 
+import java.util.Arrays;
+import java.util.Optional;
+
 @Getter
 @AllArgsConstructor
 public enum MemberEnum {
@@ -20,4 +23,12 @@ public enum MemberEnum {
     private String userTokenId;
     private String userId;
     private String directChannelId;
+
+    /** The outgoing webhook's user_id is the immutable Mattermost ID, not the login name. */
+    public static Optional<MemberEnum> requester(String mattermostId) {
+        if (mattermostId == null || mattermostId.isBlank()) return Optional.empty();
+        return Arrays.stream(values()).filter(member -> member != SYSTEM
+                && mattermostId.equals(member.userTokenId)
+                && member.directChannelId != null && !member.directChannelId.isBlank()).findFirst();
+    }
 }
