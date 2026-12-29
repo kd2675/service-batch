@@ -20,6 +20,10 @@ public class HotdealSettings {
     private boolean ujuEnabled;
     private boolean channelEnabled;
     private boolean dmEnabled;
+    private boolean removePostsEnabled;
+    @Min(24)
+    @Max(168)
+    private int retentionHours = 24;
     private boolean publishFallback;
     @Min(0)
     @Max(3)

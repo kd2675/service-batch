@@ -22,6 +22,10 @@ public interface MattermostUtil {
 
     ResponseEntity<MattermostPostVO> sendHotdealChannel(String message);
 
+    enum Removal { REMOVED, PROTECTED, MISSING, TOO_RECENT }
+
+    Removal removeHotdealDigest(String postId, String message, long queuedAt, long cutoff);
+
     ResponseEntity<MattermostChannelVO> selectAllChannel(String channelId);
     ResponseEntity delete(String sentId);
     ResponseEntity deleteForReset(String sentId);

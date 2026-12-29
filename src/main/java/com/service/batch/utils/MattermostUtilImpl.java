@@ -1,13 +1,16 @@
 package com.service.batch.utils;
 
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.service.batch.database.batch.entity.ResetPointEntity;
+import com.service.batch.hotdeal.HotdealDigest;
 import com.service.batch.database.batch.repository.ResetPointREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.enums.ChannelEnum;
 import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONException;
@@ -19,6 +22,8 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.client.RestClientException;
 
+import java.time.Duration;
+
 @Slf4j
 @Service
 public class MattermostUtilImpl implements MattermostUtil {
@@ -26,13 +31,26 @@ public class MattermostUtilImpl implements MattermostUtil {
     private final String botToken;
 
     private final RestTemplate restTemplate;
+    private final RestTemplate digestHttp;
     private final ResetPointREP resetPointREP;
     private final MattermostResetState mattermostResetState;
 
+    @Autowired
+    MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
+                       @Value("${mattermost.base-url}") String baseUrl,
+                       @Value("${mattermost.system-bot-token}") String botToken, HotdealTransport transport) {
+        this(restTemplate, resetPointREP, mattermostResetState, baseUrl, botToken, transport.http);
+    }
+
     public MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
-                              @Value("${mattermost.base-url}") String baseUrl,
-                              @Value("${mattermost.system-bot-token}") String botToken) {
+                              String baseUrl, String botToken) {
+        this(restTemplate, resetPointREP, mattermostResetState, baseUrl, botToken, restTemplate);
+    }
+
+    private MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
+                               String baseUrl, String botToken, RestTemplate digestHttp) {
         this.restTemplate = restTemplate;
+        this.digestHttp = digestHttp;
         this.resetPointREP = resetPointREP;
         this.mattermostResetState = mattermostResetState;
         this.baseUrl = baseUrl.replaceAll("/+$", "");
@@ -74,7 +92,8 @@ public class MattermostUtilImpl implements MattermostUtil {
         String url = baseUrl + "/api/v4/posts";
 
         try {
-            ResponseEntity<MattermostPostVO> response = restTemplate.exchange(url, HttpMethod.POST, entity, MattermostPostVO.class);
+            var http = HotdealDigest.CHANNEL.equals(channelId) ? digestHttp : restTemplate;
+            ResponseEntity<MattermostPostVO> response = http.exchange(url, HttpMethod.POST, entity, MattermostPostVO.class);
             var post = response.getBody();
             if (response.getStatusCode().value() != 201 || post == null || post.getId() == null
                     || post.getId().isBlank() || !channelId.equals(post.getChannelId())
@@ -85,7 +104,7 @@ public class MattermostUtilImpl implements MattermostUtil {
         } catch (HttpClientErrorException | HttpServerErrorException e) {
             // A failed private command reply must not contribute to a reset of unrelated channels.
             if (!trackReset) {
-                log.warn("Mattermost direct command reply failed status={}", e.getStatusCode().value());
+                log.warn("Mattermost isolated delivery failed status={}", e.getStatusCode().value());
                 throw e;
             }
             log.error("mattermost send error -> {}", e.toString());
@@ -165,8 +184,83 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     @Override
     public ResponseEntity<MattermostPostVO> sendHotdealChannel(String message) {
-        String channelId = ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL.getValue();
-        return send(message, channelId);
+        verifySystemBot();
+        var response = post(message, HotdealDigest.CHANNEL, false);
+        var created = response.getBody();
+        if (created == null || !created.getId().matches("[a-z0-9]{26}")
+                || !MemberEnum.SYSTEM.getUserTokenId().equals(created.getUserId())) {
+            throw new MattermostUnconfirmedException();
+        }
+        JsonNode stored = getJson("/posts/" + created.getId());
+        if (!sameDigest(stored, created.getId(), message)) throw new MattermostUnconfirmedException();
+        return response;
+    }
+
+    private JsonNode getJson(String path) {
+        var result = digestHttp.exchange(baseUrl + "/api/v4" + path, HttpMethod.GET,
+                new HttpEntity<>(headers()), JsonNode.class);
+        if (result.getStatusCode() != HttpStatus.OK || result.getBody() == null) {
+            throw new MattermostUnconfirmedException();
+        }
+        return result.getBody();
+    }
+
+    private void verifySystemBot() {
+        JsonNode me = getJson("/users/me");
+        if (!MemberEnum.SYSTEM.getUserTokenId().equals(me.path("id").textValue())
+                || !me.path("is_bot").asBoolean(false) || me.path("delete_at").asLong(-1) != 0) {
+            throw new IllegalStateException("Unexpected Mattermost system bot");
+        }
+    }
+
+    private static boolean sameDigest(JsonNode post, String id, String message) {
+        return id.equals(post.path("id").textValue())
+                && MemberEnum.SYSTEM.getUserTokenId().equals(post.path("user_id").textValue())
+                && HotdealDigest.CHANNEL.equals(post.path("channel_id").textValue())
+                && message.equals(post.path("message").textValue())
+                && "".equals(post.path("root_id").textValue()) && "".equals(post.path("type").textValue())
+                && post.path("delete_at").asLong(-1) == 0;
+    }
+
+    @Override
+    public Removal removeHotdealDigest(String postId, String message, long queuedAt, long cutoff) {
+        if (postId == null || !postId.matches("[a-z0-9]{26}") || message == null || message.isBlank()) {
+            return Removal.PROTECTED;
+        }
+        if (queuedAt > cutoff) return Removal.TOO_RECENT;
+        verifySystemBot();
+        String path = "/posts/" + postId;
+        try {
+            // Fetch root and replies together immediately before removal. Fail closed on missing fields.
+            JsonNode thread = getJson(path + "/thread?perPage=2");
+            JsonNode post = thread.path("posts").path(postId);
+            if (!sameDigest(post, postId, message)
+                    || !thread.path("posts").isObject() || thread.path("posts").size() != 1
+                    || !thread.path("order").isArray() || thread.path("order").size() != 1
+                    || !postId.equals(thread.path("order").path(0).textValue())
+                    || !thread.path("has_next").isBoolean() || thread.path("has_next").booleanValue()
+                    || thread.path("first_inaccessible_post_time").asLong(0) != 0
+                    || !post.path("is_pinned").isBoolean() || post.path("is_pinned").booleanValue()
+                    || post.path("edit_at").asLong(-1) != 0 || post.path("reply_count").asLong(-1) != 0
+                    || post.path("last_reply_at").asLong(-1) != 0 || post.path("file_ids").size() != 0
+                    || post.path("has_reactions").asBoolean(false) || post.path("metadata").path("reactions").size() != 0) {
+                return Removal.PROTECTED;
+            }
+            long created = post.path("create_at").asLong(-1);
+            if (created < queuedAt - Duration.ofMinutes(1).toMillis()
+                    || created > queuedAt + Duration.ofMinutes(18).toMillis()) return Removal.PROTECTED;
+            if (created > cutoff) return Removal.TOO_RECENT;
+            var result = digestHttp.exchange(baseUrl + "/api/v4" + path, HttpMethod.DELETE,
+                    new HttpEntity<>(headers()), JsonNode.class);
+            if (result.getStatusCode() != HttpStatus.OK || result.getBody() == null
+                    || !"OK".equals(result.getBody().path("status").textValue())) {
+                throw new IllegalStateException("Unconfirmed Mattermost digest removal");
+            }
+            return Removal.REMOVED;
+        } catch (HttpClientErrorException.NotFound missing) {
+            if (isMissingPost(missing.getResponseBodyAsString())) return Removal.MISSING;
+            throw missing;
+        }
     }
 
     @Override

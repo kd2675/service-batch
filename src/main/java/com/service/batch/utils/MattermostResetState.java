@@ -19,8 +19,7 @@ public class MattermostResetState {
             ChannelEnum.MATTERMOST_CHANNEL_NEWS_FLASH.getValue(),
             ChannelEnum.MATTERMOST_CHANNEL_NEWS_MARKETING.getValue(),
             ChannelEnum.MATTERMOST_CHANNEL_NEWS_STOCK.getValue(),
-            ChannelEnum.MATTERMOST_CHANNEL_COIN.getValue(),
-            ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL.getValue()
+            ChannelEnum.MATTERMOST_CHANNEL_COIN.getValue()
     );
 
     private final Set<String> resettingChannelIds = ConcurrentHashMap.newKeySet();

@@ -5,7 +5,6 @@ import com.service.batch.database.crawling.repository.HotdealAlimEntityREP;
 import com.service.batch.hotdeal.HotdealStore.Item;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.MattermostTable;
-import com.service.batch.utils.enums.ChannelEnum;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
@@ -42,14 +41,17 @@ public class HotdealNotifications {
     }
 
     int queue(LocalDateTime now) {
-        boolean channel = settings.canPublish(false);
-        boolean dm = settings.canPublish(true);
-        if (!channel && !dm) return 0;
+        boolean channel = settings.canPublish(false) && !store.digestQueued(now);
+        var outbox = outboxes.getIfAvailable();
+        boolean dm = settings.canPublish(true) && outbox != null && outbox.isShared();
+        if (!channel && !dm) {
+            if (settings.canPublish(true)) throw new IllegalStateException("Automatic DM requires batch.dispatch.enabled");
+            return 0;
+        }
         var pending = store.pending(now, channel, dm, settings.isPublishFallback());
         if (pending.isEmpty()) return 0;
-        var outbox = outboxes.getIfAvailable();
         if (outbox == null) {
-            throw new IllegalStateException("Hotdeal notifications require batch.dispatch.enabled");
+            throw new IllegalStateException("Hotdeal channel outbox unavailable");
         }
         List<Rule> rules = pending.stream().anyMatch(Item::dm) ? rules() : List.of();
         var grouped = new LinkedHashMap<Target, List<Row>>();
@@ -59,7 +61,7 @@ public class HotdealNotifications {
         }
         for (var item : pending) {
             if (item.channel()) {
-                add(new Target(ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL.getValue(), false, item.fallback()),
+                add(new Target(HotdealDigest.CHANNEL, false, false),
                         new Row(item, ""), grouped, recent);
             }
             if (!item.dm()) continue;
@@ -74,6 +76,22 @@ public class HotdealNotifications {
         for (var entry : grouped.entrySet()) {
             var target = entry.getKey();
             var rows = entry.getValue();
+            if (!target.dm()) {
+                // One bounded post even on catch-up. Overflow remains searchable and never creates a burst.
+                int length = Math.min(10, rows.size());
+                String message;
+                List<Row> batch;
+                do {
+                    batch = rows.subList(0, length--);
+                    message = digest(batch, rows.size());
+                } while (message.length() > 15000 && length > 0);
+                if (message.length() > 15000) throw new IllegalStateException("Oversized hotdeal digest");
+                String id = outbox.enqueueDigest(now, batch.stream().anyMatch(row -> row.item().fallback()), message);
+                for (Row row : batch) store.reserved(row.item().id(), target.channel(), id, now);
+                HotdealEvents.digest(batch.size(), rows.size() - batch.size());
+                deliveries++;
+                continue;
+            }
             for (int start = 0; start < rows.size(); start += 5) {
                 var batch = rows.subList(start, Math.min(start + 5, rows.size()));
                 String id = outbox.enqueue(target.channel(), target.category(), render(batch, target.dm()));
@@ -122,6 +140,12 @@ public class HotdealNotifications {
                 && !left.merchant().isBlank() && left.merchant().equalsIgnoreCase(right.merchant());
     }
 
+    private static String digest(List<Row> rows, int total) {
+        String count = rows.size() == total ? total + "건" : total + "건 중 최신 " + rows.size() + "건";
+        return "**새 핫딜 " + count + "**\n\n" + render(rows, false)
+                + "\n\n한국시간 기준 · 전체 목록은 봇 채널에서 `$핫딜` · 가격과 판매 여부는 원문에서 확인해 주세요.";
+    }
+
     static String render(List<Row> rows, boolean dm) {
         var table = table(dm);
         for (Row row : rows) {
@@ -157,13 +181,16 @@ public class HotdealNotifications {
 
     @Transactional("crawlingTransactionManager")
     public void cleanup() {
-        if (settings.isEnabled()) store.cleanup(LocalDateTime.now(Deal.SEOUL));
+        if (!settings.isEnabled()) return;
+        LocalDateTime now = LocalDateTime.now(Deal.SEOUL);
+        if (outboxes.getIfAvailable() != null) store.cleanupDigests(now);
+        store.cleanup(now);
     }
 
     record Row(Item item, String keyword) {}
     private record Target(String channel, boolean dm, boolean fallback) {
         String category() {
-            return (fallback ? "hotdeal-fallback" : "hotdeal-feed") + (dm ? "-dm" : "");
+            return fallback ? "hotdeal-fallback-dm" : "hotdeal-feed-dm";
         }
     }
 }

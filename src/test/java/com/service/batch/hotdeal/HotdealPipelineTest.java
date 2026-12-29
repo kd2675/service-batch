@@ -245,7 +245,7 @@ class HotdealPipelineTest {
         var unavailable = new HotdealNotifications(store, settings, rules,
                 new StaticListableBeanFactory().getBeanProvider(MattermostOutbox.class));
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> unavailable.queue(NOW.plusMinutes(11))))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("batch.dispatch.enabled");
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("outbox unavailable");
         assertThat(count("HOTDEAL_DELIVERY")).isZero();
         verifyNoInteractions(messages);
         assertThat(queue()).isOne();
@@ -454,8 +454,11 @@ class HotdealPipelineTest {
         collector.collect(NOW.plusMinutes(20));
         assertThat(count("HOTDEAL_ITEM")).isEqualTo(32);
         assertThat(count("HOTDEAL_ITEM WHERE is_fallback")).isZero();
-        assertThat(queueAt(21)).isEqualTo(7);
-        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(31);
+        assertThat(queueAt(21)).isOne();
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(10);
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isZero();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("31건 중 최신 10건", "$핫딜");
         collector.collect(NOW.plusMinutes(26));
         assertThat(queueAt(27)).isZero();
         verify(client).get(cursor("p2"), null);
@@ -722,6 +725,38 @@ class HotdealPipelineTest {
         assertThat(count("HOTDEAL_DELIVERY")).isZero();
         assertThat(count("MATTERMOST_OUTBOX")).isOne();
         verifyNoInteractions(messages);
+    }
+
+    @Test
+    void newItemsDuringRepeatedSlotWaitUntilNextDigestAndNoIdlePostIsCreated() {
+        settings.setChannelEnabled(true);
+        var publish = new HotdealStore.Publication(false, false, true, false);
+        store.snapshot("SHEET", List.of(searchDeal("one", "첫 상품", NOW, false)), NOW, HotdealStore.State.NEW, publish, null);
+        assertThat(queueAt(12)).isOne();
+        store.snapshot("SHEET", List.of(searchDeal("two", "둘째", NOW.plusMinutes(15), false)),
+                NOW.plusMinutes(15), HotdealStore.State.NEW, publish, null);
+        assertThat(queueAt(18)).isZero();
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isOne();
+        assertThat(queueAt(42)).isOne();
+        assertThat(queueAt(72)).isZero();
+        assertThat(count("MATTERMOST_OUTBOX WHERE category='hotdeal-digest'")).isEqualTo(2);
+    }
+
+    @Test
+    void channelDigestPrioritizesNewestRowsAndShrinksLongMessagesWithoutSplitting() {
+        settings.setChannelEnabled(true);
+        var deals = new java.util.ArrayList<Deal>();
+        for (int n = 0; n < 12; n++) {
+            deals.add(new Deal("SHEET", "d" + n, "CLIEN", "상품번호-" + n, "https://example.com/" + n + "a".repeat(1980),
+                    "KRW", null, null, "", "", NOW.plusSeconds(n), false));
+        }
+        store.snapshot("SHEET", deals, NOW.plusMinutes(1), HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, true, false), null);
+        assertThat(queueAt(12)).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .hasSizeLessThanOrEqualTo(15000).contains("상품번호-11", "12건 중 최신").doesNotContain("상품번호-0");
+        assertThat(count("HOTDEAL_DELIVERY")).isBetween(1, 9);
+        assertThat(count("HOTDEAL_ITEM WHERE channel_pending")).isZero();
     }
 
     private int queue() {

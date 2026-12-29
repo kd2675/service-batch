@@ -6,7 +6,7 @@
 
 - 기존 `BATCH` 스키마에 [`batch_dispatch.sql`](../src/main/resources/db/ddl/batch_dispatch.sql)을 적용한다. 작업 접수와 네이버 뉴스의 마지막 완료 지점을 저장한다.
 - 기존 `CRAWLING` 스키마에 [`mattermost_outbox.sql`](../src/main/resources/db/ddl/mattermost_outbox.sql)을 적용한다. 뉴스·핫딜·코인 발송 요청을 저장한다. 배치와 기존 `MATTERMOST_SENT` 작업에 사용하는 데이터소스 및 트랜잭션 매니저를 함께 사용한다.
-- 핫딜 수집을 켤 경우 [핫딜 수집과 알림](hotdeal.md)의 별도 DDL, 수집처 설정과 발송 조건을 확인한다.
+- 핫딜 수집을 켤 경우 [핫딜 수집과 알림](hotdeal.md)의 별도 DDL, 수집처 설정과 발송 조건을 확인한다. 핫딜 채널 요약은 전역 분산 접수와 독립적으로 사용할 수 있다. 전역 스위치가 꺼져 있으면 새 핫딜 요약만 대기열에서 처리한다.
 - 두 워커에 호환 버전을 먼저 올린 뒤, 두 DDL 적용과 공유 데이터소스를 확인해 `BATCH_DURABLE_DISPATCH_ENABLED=true`를 두 워커 모두에 설정한다. 서로 다른 값으로 동작하는 전환 시간에는 스케줄러의 신규 요청을 잠시 멈춘다. 게이트웨이가 백업 워커를 사용한다면 그 워커도 같은 스키마와 설정을 사용해야 한다.
 - 플래그를 내리기 전에 `BATCH_DISPATCH`와 `MATTERMOST_OUTBOX`의 대기 및 실행 중 작업을 확인한다. 테이블을 계속 보관하면 조회와 확인에 필요한 기록이 남는다.
 - Mattermost 채널 전체 자동 정리는 기본값이 꺼져 있다. 기존 자동 정리 정책을 의도적으로 운영하는 경우에만 `MATTERMOST_AUTOMATIC_CHANNEL_RESET_ENABLED=true`를 설정한다.

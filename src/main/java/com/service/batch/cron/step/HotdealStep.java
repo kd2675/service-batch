@@ -1,16 +1,11 @@
 package com.service.batch.cron.step;
 
-import com.service.batch.cron.reader.MattermostReader;
-import com.service.batch.cron.writer.MattermostComposeWriter;
-import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.hotdeal.HotdealCollector;
 import com.service.batch.hotdeal.HotdealNotifications;
+import com.service.batch.hotdeal.HotdealRetention;
 import org.springframework.batch.core.Step;
-import org.springframework.batch.core.configuration.annotation.JobScope;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.builder.StepBuilder;
-import org.springframework.batch.item.database.JpaPagingItemReader;
-import org.springframework.batch.item.support.CompositeItemWriter;
 import org.springframework.batch.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
@@ -60,17 +55,14 @@ public class HotdealStep {
     }
 
     @Bean(name = DEL_SENT_HOTDEAL_STEP)
-    @JobScope
-    public Step delSentHotdealStep(
-            JobRepository jobRepository,
-            @Qualifier("crawlingTransactionManager") PlatformTransactionManager platformTransactionManager,
-            @Qualifier(MattermostReader.FIND_BY_CATEGORY_IS_HOTDEAL) JpaPagingItemReader<MattermostSentEntity> itemReader,
-            @Qualifier(MattermostComposeWriter.DEL_MATTERMOST_UTIL_BY_ID_AND_DEL_ALL_MATTERMOST_SENT) CompositeItemWriter<MattermostSentEntity> itemCompose
-    ) {
-        return new StepBuilder(DEL_SENT_HOTDEAL_STEP, jobRepository)
-                .<MattermostSentEntity, MattermostSentEntity>chunk(100, platformTransactionManager)
-                .reader(itemReader)
-                .writer(itemCompose)
+    public Step delSentHotdealStep(JobRepository repository, HotdealRetention retention,
+                                    @Qualifier("crawlingTransactionManager") PlatformTransactionManager manager) {
+        return new StepBuilder(DEL_SENT_HOTDEAL_STEP, repository)
+                .tasklet((contribution, context) -> {
+                    contribution.incrementWriteCount(retention.run());
+                    return RepeatStatus.FINISHED;
+                }, manager)
+                .transactionAttribute(new DefaultTransactionAttribute(TransactionDefinition.PROPAGATION_NOT_SUPPORTED))
                 .build();
     }
 }

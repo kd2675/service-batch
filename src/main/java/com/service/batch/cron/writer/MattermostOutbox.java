@@ -2,6 +2,7 @@ package com.service.batch.cron.writer;
 
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
+import com.service.batch.hotdeal.HotdealDigest;
 import com.service.batch.hotdeal.HotdealEvents;
 import com.service.batch.hotdeal.HotdealSettings;
 import com.service.batch.utils.MattermostResetBlockedException;
@@ -10,9 +11,10 @@ import com.service.batch.utils.vo.MattermostPostVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.jpa.JpaTransactionManager;
@@ -30,7 +32,7 @@ import java.util.UUID;
 
 @Slf4j
 @Component
-@ConditionalOnProperty(name = "batch.dispatch.enabled", havingValue = "true")
+@ConditionalOnExpression("${batch.dispatch.enabled:false} or (${batch.hotdeal.enabled:false} and ${batch.hotdeal.channel-enabled:false})")
 public class MattermostOutbox implements HealthIndicator {
     private final DataSource transactionalDataSource;
     private final JdbcTemplate jdbc;
@@ -38,6 +40,12 @@ public class MattermostOutbox implements HealthIndicator {
     private final MattermostUtil mattermost;
     private final MattermostSentREP sent;
     private HotdealSettings hotdeal = new HotdealSettings();
+    @Value("${batch.dispatch.enabled:false}")
+    private boolean shared = true;
+
+    public boolean isShared() {
+        return shared;
+    }
 
     @Autowired
     void setHotdealSettings(HotdealSettings hotdeal) {
@@ -62,11 +70,22 @@ public class MattermostOutbox implements HealthIndicator {
     }
 
     public String enqueue(String channel, String category, String message) {
+        if (!shared || HotdealDigest.matches(category)) {
+            throw new IllegalStateException("General outbox disabled or invalid category");
+        }
+        return insert(UUID.randomUUID().toString(), channel, category, message);
+    }
+
+    public String enqueueDigest(LocalDateTime now, boolean fallback, String message) {
+        return insert(HotdealDigest.id(now), HotdealDigest.CHANNEL,
+                fallback ? HotdealDigest.FALLBACK : HotdealDigest.PRIMARY, message);
+    }
+
+    private String insert(String id, String channel, String category, String message) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()
                 || !TransactionSynchronizationManager.hasResource(transactionalDataSource)) {
             throw new IllegalStateException("Mattermost outbox must use the batch chunk transaction");
         }
-        String id = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO MATTERMOST_OUTBOX (id, channel_id, category, message, state, not_before, created_at)
                 VALUES (?, ?, ?, ?, 'QUEUED', CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))
@@ -75,20 +94,24 @@ public class MattermostOutbox implements HealthIndicator {
         return id;
     }
 
-    @Scheduled(fixedDelayString = "${batch.dispatch.mattermost-poll-ms:2000}")
+    @Scheduled(fixedDelayString = "#{${batch.dispatch.enabled:false} ? ${batch.dispatch.mattermost-poll-ms:2000} : 15000}")
     void sendNext() {
+        // A channel-only worker must never claim, expire or block unrelated messages.
+        String scope = shared ? "" : " AND " + HotdealDigest.FILTER;
         int expired = jdbc.update("""
                 UPDATE MATTERMOST_OUTBOX SET state = 'REVIEW', lease_until = NULL
                 WHERE state = 'SENDING' AND lease_until < CURRENT_TIMESTAMP(6)
-                """);
+                """ + scope);
         if (expired > 0) {
             log.warn("{} Mattermost deliveries need review after interruption", expired);
         }
         jdbc.query("""
                 SELECT id, channel_id, category, message FROM MATTERMOST_OUTBOX
-                WHERE state = 'QUEUED' AND not_before <= CURRENT_TIMESTAMP(6) ORDER BY not_before, created_at, id LIMIT 4
-                """, (row, index) -> new Delivery(row.getString("id"), row.getString("channel_id"),
-                row.getString("category"), row.getString("message"))).stream().filter(this::claim).findFirst().ifPresent(this::send);
+                WHERE state = 'QUEUED' AND not_before <= CURRENT_TIMESTAMP(6)
+                """ + scope + " ORDER BY not_before, created_at, id LIMIT 4",
+                (row, index) -> new Delivery(row.getString("id"), row.getString("channel_id"),
+                        row.getString("category"), row.getString("message")))
+                .stream().filter(this::claim).findFirst().ifPresent(this::send);
     }
 
     @Override
@@ -104,7 +127,10 @@ public class MattermostOutbox implements HealthIndicator {
     private boolean claim(Delivery delivery) {
         boolean legacyHotdeal = "hotdeal".equals(delivery.category());
         if (legacyHotdeal || delivery.category().startsWith("hotdeal-")) {
-            boolean paused = legacyHotdeal || !hotdeal.canPublish(delivery.category().endsWith("-dm"))
+            boolean dm = "hotdeal-feed-dm".equals(delivery.category()) || "hotdeal-fallback-dm".equals(delivery.category());
+            boolean validTarget = dm ? shared && !HotdealDigest.CHANNEL.equals(delivery.channel())
+                    : HotdealDigest.matches(delivery.category()) && HotdealDigest.CHANNEL.equals(delivery.channel());
+            boolean paused = !validTarget || !hotdeal.canPublish(dm)
                     || delivery.category().startsWith("hotdeal-fallback") && !hotdeal.isPublishFallback();
             return claimHotdeal(delivery, paused);
         }
@@ -127,8 +153,9 @@ public class MattermostOutbox implements HealthIndicator {
                       AND NOT EXISTS (
                         SELECT 1 FROM HOTDEAL_DELIVERY d LEFT JOIN HOTDEAL_ITEM i ON i.id=d.item_id
                         WHERE d.outbox_id=? AND (d.channel_id<>? OR i.id IS NULL OR i.is_expired=TRUE
-                          OR i.posted_at < ? OR i.posted_at > ?))
-                    """, delivery.id(), delivery.id(), delivery.id(), delivery.channel(), now.minusHours(1), now);
+                          OR (i.is_fallback=TRUE AND NOT ?) OR i.posted_at < ? OR i.posted_at > ?))
+                    """, delivery.id(), delivery.id(), delivery.id(), delivery.channel(),
+                    delivery.category().startsWith("hotdeal-fallback"), now.minusHours(1), now);
             if (claimed == 1) return true;
         }
         if (jdbc.update("""
@@ -143,7 +170,9 @@ public class MattermostOutbox implements HealthIndicator {
 
     private void send(Delivery delivery) {
         try {
-            String postId = confirmedPostId(mattermost.send(delivery.message(), delivery.channel()));
+            String postId = confirmedPostId(HotdealDigest.matches(delivery.category())
+                    ? mattermost.sendHotdealChannel(delivery.message())
+                    : mattermost.send(delivery.message(), delivery.channel()));
             transaction.executeWithoutResult(status -> {
                 int updated = jdbc.update("""
                         UPDATE MATTERMOST_OUTBOX SET state = 'SENT', post_id = ?, lease_until = NULL
@@ -152,12 +181,11 @@ public class MattermostOutbox implements HealthIndicator {
                 if (updated != 1) {
                     throw new IllegalStateException("Mattermost delivery state changed before it could be confirmed");
                 }
-                // DM history is not subject to the channel's automatic removal policy.
+                // The verified outbox ID is the only retention record. Keep legacy deletion readers out.
                 String category = delivery.category();
                 if (category.startsWith("hotdeal-")) {
                     HotdealEvents.delivery(category, HotdealEvents.Delivery.SENT);
-                    if (category.endsWith("-dm")) return;
-                    category = "hotdeal";
+                    return;
                 }
                 sent.save(MattermostSentEntity.builder().sentId(postId).category(category).build());
             });
@@ -168,7 +196,11 @@ public class MattermostOutbox implements HealthIndicator {
                     WHERE id = ? AND state = 'SENDING'
                     """, delivery.id());
         } catch (RuntimeException failure) {
-            log.error("Mattermost delivery needs review: outboxId={}", delivery.id(), failure);
+            if (delivery.category().startsWith("hotdeal-")) {
+                log.error("Hotdeal delivery needs review: outboxId={} failure={}", delivery.id(), failure.getClass().getSimpleName());
+            } else {
+                log.error("Mattermost delivery needs review: outboxId={}", delivery.id(), failure);
+            }
             if (jdbc.update("UPDATE MATTERMOST_OUTBOX SET state = 'REVIEW', lease_until = NULL WHERE id = ? AND state = 'SENDING'",
                     delivery.id()) == 1) {
                 HotdealEvents.delivery(delivery.category(), HotdealEvents.Delivery.REVIEW);

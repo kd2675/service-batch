@@ -128,7 +128,7 @@ public class MattermostWriter {
 
     private void sendOrQueue(ChannelEnum channel, String category, String message) {
         MattermostOutbox outbox = outboxes.getIfAvailable();
-        if (outbox != null) {
+        if (outbox != null && outbox.isShared()) {
             outbox.enqueue(channel.getValue(), category, message);
             return;
         }

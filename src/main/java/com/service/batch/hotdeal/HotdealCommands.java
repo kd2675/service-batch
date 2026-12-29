@@ -114,7 +114,10 @@ public class HotdealCommands {
         String routes = feeds.isEmpty() ? "아직 수집 기록이 없습니다." : table.render();
         return "**핫딜 수집 상태** · 한국시간\n\n" + routes
                 + "\n\n미완료 페이지 구간 " + store.gapCount() + "개 · 채널 자동 발송 "
-                + (ready(false) ? "예약 가능" : "꺼짐") + "\n" + dmStatus();
+                + (ready(false) ? "예약 가능 · 30분 구간당 요약 1개까지" : "꺼짐")
+                + "\n채널 요약 정리 " + (settings.isRemovePostsEnabled()
+                    ? settings.getRetentionHours() + "시간 후 · 보호 글 제외" : "자동 삭제 꺼짐")
+                + "\n" + dmStatus();
     }
 
     private static String date(LocalDateTime value) {
@@ -138,7 +141,8 @@ public class HotdealCommands {
     }
 
     private boolean ready(boolean dm) {
-        return settings.canPublish(dm) && outboxes.getIfAvailable() != null;
+        var outbox = outboxes.getIfAvailable();
+        return settings.canPublish(dm) && outbox != null && (!dm || outbox.isShared());
     }
 
     private String dmStatus() {

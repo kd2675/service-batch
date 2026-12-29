@@ -94,6 +94,8 @@ batch:
     direct-sources: ${HOTDEAL_DIRECT_SOURCES:RULIWEB}
     channel-enabled: ${HOTDEAL_CHANNEL_ENABLED:false}
     dm-enabled: ${HOTDEAL_DM_ENABLED:false}
+    remove-posts-enabled: ${HOTDEAL_REMOVE_POSTS_ENABLED:false}
+    retention-hours: ${HOTDEAL_RETENTION_HOURS:24}
     publish-fallback: ${HOTDEAL_PUBLISH_FALLBACK:false}
 
 mattermost:

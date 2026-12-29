@@ -68,7 +68,8 @@ class ResetImplTest {
 
         reset.mattermostDelReset();
 
-        verify(mattermostSentREP).deleteAllByCategoryIn(List.of("news", "coin", "hotdeal"));
+        verify(mattermostUtil, never()).selectAllChannel(com.service.batch.utils.enums.ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL.getValue());
+        verify(mattermostSentREP).deleteAllByCategoryIn(List.of("news", "coin"));
         verify(resetPointREP).saveAll(points);
         assertThat(points).allMatch(point -> "y".equals(point.getResetYn()));
     }

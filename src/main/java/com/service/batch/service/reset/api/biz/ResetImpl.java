@@ -27,7 +27,7 @@ import java.util.Set;
 public class ResetImpl implements Reset {
     private static final String RESET_LOCK = "service-batch:mattermost-reset";
     private static final List<Integer> MATTERMOST_RESET_POINT_IDS = Arrays.asList(1, 2);
-    private static final List<String> MATTERMOST_SENT_CATEGORIES = List.of("news", "coin", "hotdeal");
+    private static final List<String> MATTERMOST_SENT_CATEGORIES = List.of("news", "coin");
 
     private final ResetPointREP resetPointREP;
     private final MattermostSentREP mattermostSentREP;
@@ -65,7 +65,6 @@ public class ResetImpl implements Reset {
             delChannelPost(ChannelEnum.MATTERMOST_CHANNEL_NEWS_MARKETING.getValue());
             delChannelPost(ChannelEnum.MATTERMOST_CHANNEL_NEWS_STOCK.getValue());
             delChannelPost(ChannelEnum.MATTERMOST_CHANNEL_COIN.getValue());
-            delChannelPost(ChannelEnum.MATTERMOST_CHANNEL_HOTDEAL.getValue());
 
             mattermostSentREP.deleteAllByCategoryIn(MATTERMOST_SENT_CATEGORIES);
 

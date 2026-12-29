@@ -3,6 +3,7 @@ package com.service.batch.cron.writer;
 import com.service.batch.database.crawling.entity.MattermostSentEntity;
 import com.service.batch.database.crawling.repository.MattermostSentREP;
 import com.service.batch.hotdeal.HotdealSettings;
+import com.service.batch.hotdeal.HotdealDigest;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.vo.MattermostPostVO;
 import org.h2.jdbcx.JdbcDataSource;
@@ -30,6 +31,33 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 class MattermostOutboxTest {
+    @org.springframework.scheduling.annotation.EnableScheduling
+    static class Schedule {}
+
+    @Test
+    void startsOnlyForExplicitChannelOrGlobalConfiguration() {
+        var db = new JdbcDataSource();
+        db.setURL("jdbc:h2:mem:condition-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/mattermost_outbox.sql")).execute(db);
+        var manager = mock(JpaTransactionManager.class);
+        when(manager.getDataSource()).thenReturn(db);
+        var runner = new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+                .withUserConfiguration(Schedule.class, MattermostOutbox.class)
+                .withBean("crawlingTransactionManager", JpaTransactionManager.class, () -> manager)
+                .withBean(MattermostUtil.class, () -> mock(MattermostUtil.class))
+                .withBean(MattermostSentREP.class, () -> mock(MattermostSentREP.class))
+                .withBean(HotdealSettings.class, HotdealSettings::new);
+        runner.run(ctx -> assertThat(ctx).doesNotHaveBean(MattermostOutbox.class));
+        runner.withPropertyValues("batch.hotdeal.channel-enabled=true").run(ctx ->
+                assertThat(ctx).doesNotHaveBean(MattermostOutbox.class));
+        runner.withPropertyValues("batch.hotdeal.enabled=true", "batch.hotdeal.channel-enabled=true").run(ctx -> {
+            assertThat(ctx.getBean(MattermostOutbox.class).isShared()).isFalse();
+            assertThat(ctx.getBean(MattermostOutbox.class).health().getStatus().getCode()).isEqualTo("UP");
+        });
+        runner.withPropertyValues("batch.dispatch.enabled=true").run(ctx ->
+                assertThat(ctx.getBean(MattermostOutbox.class).isShared()).isTrue());
+    }
+
     @Test
     void holdsPausedAndExpiredHotdealsAndNeverMarksADmForChannelCleanup() {
         var db = new JdbcDataSource();
@@ -87,16 +115,63 @@ class MattermostOutboxTest {
         settings.setChannelEnabled(true);
         outbox.setHotdealSettings(settings);
         new TransactionTemplate(manager).executeWithoutResult(status -> {
-            String group = outbox.enqueue("public", "hotdeal-feed", "mixed");
-            reserve(jdbc, group, 1, "public", 2);
-            reserve(jdbc, group, 2, "public", 3);
-            reserve(jdbc, outbox.enqueue("public", "hotdeal-feed", "too old"), 3, "public", 61);
-            outbox.enqueue("public", "hotdeal-feed", "no reservation");
+            LocalDateTime now = LocalDateTime.now();
+            String group = outbox.enqueueDigest(now, false, "mixed");
+            reserve(jdbc, group, 1, HotdealDigest.CHANNEL, 2);
+            reserve(jdbc, group, 2, HotdealDigest.CHANNEL, 3);
+            reserve(jdbc, outbox.enqueueDigest(now.minusMinutes(30), false, "too old"), 3, HotdealDigest.CHANNEL, 61);
+            outbox.enqueueDigest(now.minusMinutes(60), false, "no reservation");
         });
         jdbc.update("UPDATE HOTDEAL_ITEM SET is_expired=TRUE WHERE id=2");
         outbox.sendNext();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE state='REVIEW'", Integer.class)).isEqualTo(3);
         verifyNoInteractions(messages, sent);
+    }
+
+    @Test
+    void channelOnlyDeliveryIgnoresUnrelatedQueuesLeasesAndMisroutedDigests() {
+        var db = new JdbcDataSource();
+        db.setURL("jdbc:h2:mem:isolated-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/mattermost_outbox.sql"),
+                new ClassPathResource("db/ddl/hotdeal_collection.sql")).execute(db);
+        var jdbc = new JdbcTemplate(db);
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(db);
+        var messages = mock(MattermostUtil.class);
+        var history = mock(MattermostSentREP.class);
+        var outbox = new MattermostOutbox(db, manager, messages, history);
+        var settings = new HotdealSettings();
+        settings.setEnabled(true);
+        settings.setChannelEnabled(true);
+        outbox.setHotdealSettings(settings);
+        var tx = new TransactionTemplate(manager);
+        tx.executeWithoutResult(status -> {
+            for (int i = 0; i < 6; i++) outbox.enqueue("other", "news", "news" + i);
+            outbox.enqueue("private", "hotdeal-feed-dm", "keyword");
+            outbox.enqueue("old", "hotdeal", "legacy");
+            outbox.enqueue("other", "coin", "in flight");
+        });
+        jdbc.update("UPDATE MATTERMOST_OUTBOX SET state='SENDING', lease_until=TIMESTAMPADD(HOUR,-1,CURRENT_TIMESTAMP) WHERE category='coin'");
+        org.springframework.test.util.ReflectionTestUtils.setField(outbox, "shared", false);
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> outbox.enqueue("other","news","x")))
+                .isInstanceOf(IllegalStateException.class);
+        LocalDateTime now = LocalDateTime.now();
+        tx.executeWithoutResult(status -> {
+            reserve(jdbc, outbox.enqueueDigest(now.minusMinutes(30), false, "misrouted"), 1, "other", 2);
+            reserve(jdbc, outbox.enqueueDigest(now, false, "digest"), 2, HotdealDigest.CHANNEL, 1);
+        });
+        jdbc.update("UPDATE MATTERMOST_OUTBOX SET channel_id='other' WHERE message='misrouted'");
+        MattermostPostVO response = mock(MattermostPostVO.class);
+        when(response.getId()).thenReturn("confirmed");
+        when(messages.sendHotdealChannel("digest")).thenReturn(ResponseEntity.status(201).body(response));
+        outbox.sendNext();
+        outbox.sendNext();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE state='QUEUED'", Integer.class)).isEqualTo(8);
+        assertThat(jdbc.queryForObject("SELECT state FROM MATTERMOST_OUTBOX WHERE category='coin'", String.class)).isEqualTo("SENDING");
+        assertThat(jdbc.queryForObject("SELECT state FROM MATTERMOST_OUTBOX WHERE message='misrouted'", String.class)).isEqualTo("REVIEW");
+        assertThat(jdbc.queryForObject("SELECT post_id FROM MATTERMOST_OUTBOX WHERE state='SENT'", String.class)).isEqualTo("confirmed");
+        verify(messages).sendHotdealChannel("digest");
+        verifyNoMoreInteractions(messages);
+        verifyNoInteractions(history);
     }
 
     private static void reserve(JdbcTemplate jdbc, String outbox, int item, String channel, int minutesAgo) {

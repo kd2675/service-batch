@@ -212,12 +212,17 @@ class HotdealStore {
         return jdbc.queryForObject("SELECT COUNT(*) FROM HOTDEAL_SHEET_GAP", Integer.class);
     }
 
+    boolean digestQueued(LocalDateTime now) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE id=?",
+                Integer.class, HotdealDigest.id(now)) > 0;
+    }
+
     List<Item> pending(LocalDateTime now, boolean channel, boolean dm, boolean fallback) {
         return jdbc.query("""
                 SELECT * FROM HOTDEAL_ITEM WHERE ((channel_pending=TRUE AND ?) OR (dm_pending=TRUE AND ?))
                   AND (is_fallback=FALSE OR ?) AND is_expired=FALSE
                   AND posted_at >= ? AND posted_at <= ?
-                ORDER BY posted_at, id LIMIT 60 FOR UPDATE
+                ORDER BY posted_at DESC, id DESC LIMIT 300 FOR UPDATE
                 """, (rs, index) -> new Item(rs.getLong("id"), read(rs), rs.getBoolean("is_fallback"),
                 rs.getBoolean("channel_pending") && channel, rs.getBoolean("dm_pending") && dm),
                 channel, dm, fallback, now.minusHours(1), now);
@@ -247,6 +252,53 @@ class HotdealStore {
                 UPDATE HOTDEAL_ITEM SET channel_pending=(channel_pending AND NOT ?),
                     dm_pending=(dm_pending AND NOT ?) WHERE id=?
                 """, items.stream().map(item -> new Object[]{item.channel(), item.dm(), item.id()}).toList());
+    }
+
+    // Restrict both housekeeping and channel retention to confirmed, explicitly reserved digests.
+    private static final String CONFIRMED = HotdealDigest.FILTER + """
+             AND channel_id=? AND post_id IS NOT NULL
+             AND EXISTS (SELECT 1 FROM HOTDEAL_DELIVERY d
+                         WHERE d.outbox_id=MATTERMOST_OUTBOX.id AND d.channel_id=MATTERMOST_OUTBOX.channel_id)
+            """;
+
+    record Post(String id, String postId, String message, LocalDateTime queued) {}
+
+    private static final String DUE = CONFIRMED + """
+             AND created_at <= ? AND (state='SENT' OR (state='REMOVING' AND lease_until < CURRENT_TIMESTAMP(6)))
+            """;
+
+    int dueCount(LocalDateTime cutoff) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM MATTERMOST_OUTBOX WHERE " + DUE,
+                Integer.class, HotdealDigest.CHANNEL, cutoff);
+    }
+
+    List<Post> duePosts(LocalDateTime cutoff) {
+        return jdbc.query("SELECT id, post_id, message, created_at FROM MATTERMOST_OUTBOX WHERE " + DUE + """
+                 ORDER BY CASE WHEN state='SENT' THEN 0 ELSE 1 END, created_at, id LIMIT 6
+                """, (rs, index) -> new Post(rs.getString("id"), rs.getString("post_id"),
+                rs.getString("message"), rs.getObject("created_at", LocalDateTime.class)), HotdealDigest.CHANNEL, cutoff);
+    }
+
+    boolean claimRemoval(Post post) {
+        return jdbc.update("""
+                UPDATE MATTERMOST_OUTBOX SET state='REMOVING', lease_until=TIMESTAMPADD(MINUTE,5,CURRENT_TIMESTAMP(6))
+                WHERE id=? AND post_id=? AND (state='SENT' OR (state='REMOVING' AND lease_until < CURRENT_TIMESTAMP(6)))
+                """, post.id(), post.postId()) == 1;
+    }
+
+    void finishRemoval(Post post, String state) {
+        if (jdbc.update("""
+                UPDATE MATTERMOST_OUTBOX SET state=?, lease_until=NULL
+                WHERE id=? AND post_id=? AND state='REMOVING'
+                """, state, post.id(), post.postId()) != 1) {
+            throw new IllegalStateException("Lost hotdeal removal lease");
+        }
+    }
+
+    void cleanupDigests(LocalDateTime now) {
+        jdbc.update("DELETE FROM MATTERMOST_OUTBOX WHERE " + CONFIRMED
+                + " AND state IN ('SENT','REMOVED','PROTECTED','MISSING') AND created_at < ?",
+                HotdealDigest.CHANNEL, now.minusDays(15));
     }
 
     void cleanup(LocalDateTime now) {

@@ -30,6 +30,15 @@ public final class HotdealEvents {
         });
     }
 
+    static void digest(int selected, int omitted) {
+        afterCommit(() -> EVENTS.info("event=hotdeal_digest job=sendHotdealJob result=SELECTED selected={} omitted={}",
+                selected, omitted));
+    }
+
+    static void retention(String result, int count) {
+        EVENTS.info("event=hotdeal_retention job=delSentHotdealJob result={} posts={}", result, count);
+    }
+
     public enum Delivery { QUEUED, SENT, REVIEW }
 
     public static void delivery(String category, Delivery result) {
