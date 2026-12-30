@@ -59,7 +59,7 @@ class BatchDispatchStoreTest {
 
     @Test
     void expiredWorkRemainsVisibleForReviewAndCannotBeClaimedAgain() {
-        var accepted = store.accept(Kind.SERVICE, "reset", "reset:1", "{}");
+        var accepted = store.accept(Kind.SERVICE, "logCacheStats", "logCacheStats:1", "{}");
         var claim = store.claimNext().orElseThrow();
         new JdbcTemplate(dataSource).update("""
                 UPDATE BATCH_DISPATCH SET lease_until = TIMESTAMPADD(SECOND, -10, CURRENT_TIMESTAMP(6)) WHERE run_id = ?

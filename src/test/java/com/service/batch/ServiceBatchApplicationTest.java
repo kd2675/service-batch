@@ -1,5 +1,6 @@
 package com.service.batch;
 
+import com.service.batch.api.batch.act.BatchApiController;
 import com.service.batch.cron.step.NewsStep;
 import com.service.batch.cron.writer.NewsWriter;
 import com.service.batch.hotdeal.HotdealClient;
@@ -14,6 +15,7 @@ import com.service.batch.service.webhook.api.biz.WebhookCMD;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.MattermostUtil;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.core.BatchStatus;
@@ -48,6 +50,7 @@ import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -69,6 +72,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ActiveProfiles("test")
 @SpringBootTest(properties = {"batch.dispatch.enabled=false", "news.search.enabled=false"})
@@ -462,9 +467,13 @@ class ServiceBatchApplicationTest {
     }
 
     @Test
-    void createsResetPointTable() {
-        var dataSource = context.getBean("batchMasterDatasource", javax.sql.DataSource.class);
-        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
-        assertThat(jdbc.queryForList("SELECT point_explain FROM RESET_POINT WHERE 1=0")).isEmpty();
+    void retiredChannelResetIsRejectedBeforeDispatch() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(context.getBean(BatchApiController.class)).build();
+        for (var endpoint : List.of("service", "serviceAsync", "execute", "executeAsync")) {
+            mvc.perform(post("/service/batch/api/gateway/" + endpoint)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"jobType\":\"reset\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+        org.mockito.Mockito.verifyNoInteractions(webhookMessages, namedLock);
     }
 }

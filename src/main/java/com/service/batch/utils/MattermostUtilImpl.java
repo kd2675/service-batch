@@ -2,14 +2,11 @@ package com.service.batch.utils;
 
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.service.batch.database.batch.entity.ResetPointEntity;
 import com.service.batch.hotdeal.HotdealDigest;
 import com.service.batch.hotdeal.HotdealDm;
-import com.service.batch.database.batch.repository.ResetPointREP;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.utils.enums.ChannelEnum;
-import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,27 +30,22 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     private final RestTemplate restTemplate;
     private final RestTemplate digestHttp;
-    private final ResetPointREP resetPointREP;
-    private final MattermostResetState mattermostResetState;
 
     @Autowired
-    MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
+    MattermostUtilImpl(RestTemplate restTemplate,
                        @Value("${mattermost.base-url}") String baseUrl,
                        @Value("${mattermost.system-bot-token}") String botToken, HotdealTransport transport) {
-        this(restTemplate, resetPointREP, mattermostResetState, baseUrl, botToken, transport.http);
+        this(restTemplate, baseUrl, botToken, transport.http);
     }
 
-    public MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
-                              String baseUrl, String botToken) {
-        this(restTemplate, resetPointREP, mattermostResetState, baseUrl, botToken, restTemplate);
+    public MattermostUtilImpl(RestTemplate restTemplate, String baseUrl, String botToken) {
+        this(restTemplate, baseUrl, botToken, restTemplate);
     }
 
-    private MattermostUtilImpl(RestTemplate restTemplate, ResetPointREP resetPointREP, MattermostResetState mattermostResetState,
+    private MattermostUtilImpl(RestTemplate restTemplate,
                                String baseUrl, String botToken, RestTemplate digestHttp) {
         this.restTemplate = restTemplate;
         this.digestHttp = digestHttp;
-        this.resetPointREP = resetPointREP;
-        this.mattermostResetState = mattermostResetState;
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.botToken = botToken;
     }
@@ -70,18 +62,10 @@ public class MattermostUtilImpl implements MattermostUtil {
 
     @Override
     public ResponseEntity<MattermostPostVO> send(String message, String channelId) {
-        return post(message, channelId, true);
+        return post(message, channelId, HotdealDigest.CHANNEL.equals(channelId) ? digestHttp : restTemplate);
     }
 
-    private ResponseEntity<MattermostPostVO> post(String message, String channelId, boolean trackReset) {
-        return post(message, channelId, trackReset, HotdealDigest.CHANNEL.equals(channelId) ? digestHttp : restTemplate);
-    }
-
-    private ResponseEntity<MattermostPostVO> post(String message, String channelId, boolean trackReset, RestTemplate http) {
-        if (mattermostResetState.isResetting(channelId)) {
-            throw new MattermostResetBlockedException(channelId);
-        }
-
+    private ResponseEntity<MattermostPostVO> post(String message, String channelId, RestTemplate http) {
         HttpHeaders headers = headers();
 
         // Request Body 설정
@@ -106,19 +90,7 @@ public class MattermostUtilImpl implements MattermostUtil {
             }
             return response;
         } catch (HttpClientErrorException | HttpServerErrorException e) {
-            // A failed private command reply must not contribute to a reset of unrelated channels.
-            if (!trackReset) {
-                log.warn("Mattermost isolated delivery failed status={}", e.getStatusCode().value());
-                throw e;
-            }
-            log.error("mattermost send error -> {}", e.toString());
-
-            ResetPointEntity resetPointEntity = ResetPointEntity.builder()
-                    .pointId(2)
-                    .pointExplain("mattermost send error")
-                    .build();
-            resetPointREP.save(resetPointEntity);
-
+            log.warn("Mattermost delivery failed status={}", e.getStatusCode().value());
             throw e;
         }
     }
@@ -126,20 +98,20 @@ public class MattermostUtilImpl implements MattermostUtil {
     @Override
     public ResponseEntity<MattermostPostVO> sendWebhookChannel(String message, WebhookDTO webhookVO) {
         String channel = ChannelEnum.webhookChannel(webhookVO.getWebhookType()).getValue();
-        return reply(message, webhookVO, channel, true);
+        return reply(message, webhookVO, channel);
     }
 
     @Override
     public ResponseEntity<MattermostPostVO> sendWebhookDirect(String message, WebhookDTO webhookVO) {
         String channel = MemberEnum.requester(webhookVO.getUserId()).map(MemberEnum::getDirectChannelId)
                 .orElseThrow(() -> new IllegalArgumentException("No direct channel for this requester"));
-        return reply(message, webhookVO, channel, false);
+        return reply(message, webhookVO, channel);
     }
 
-    private ResponseEntity<MattermostPostVO> reply(String message, WebhookDTO webhookVO, String channel, boolean trackReset) {
+    private ResponseEntity<MattermostPostVO> reply(String message, WebhookDTO webhookVO, String channel) {
         if (webhookVO.getDelivery() != WebhookDTO.Delivery.NOT_SENT) throw new MattermostUnconfirmedException();
         try {
-            var response = post(message, channel, trackReset);
+            var response = send(message, channel);
             webhookVO.confirmDelivery();
             return response;
         } catch (HttpClientErrorException rejected) {
@@ -209,7 +181,7 @@ public class MattermostUtilImpl implements MattermostUtil {
     }
 
     private ResponseEntity<MattermostPostVO> verifiedHotdeal(String message, String channelId) {
-        var response = post(message, channelId, false, digestHttp);
+        var response = post(message, channelId, digestHttp);
         var created = response.getBody();
         if (created == null || !created.getId().matches("[a-z0-9]{26}")
                 || !MemberEnum.SYSTEM.getUserTokenId().equals(created.getUserId())) {
@@ -288,38 +260,7 @@ public class MattermostUtilImpl implements MattermostUtil {
     }
 
     @Override
-    public ResponseEntity<MattermostChannelVO> selectAllChannel(String channelId) {
-        HttpHeaders headers = headers();
-
-        // Request Body 설정
-        JSONObject requestBody = new JSONObject();
-
-        // Request Entity 생성
-        HttpEntity<String> entity = new HttpEntity<>(requestBody.toString(), headers);
-
-        // API 호출
-        String url = baseUrl + "/api/v4/channels/" + channelId + "/posts?page=0&per_page=100";
-
-        try {
-            ResponseEntity<MattermostChannelVO> response = restTemplate.exchange(url, HttpMethod.GET, entity, MattermostChannelVO.class);
-            return response;
-        } catch (HttpClientErrorException | HttpServerErrorException e) {
-            log.error("mattermost selectAllChannel error -> {}", e.toString());
-            throw e;
-        }
-    }
-
-    @Override
     public ResponseEntity delete(String sentId) {
-        return delete(sentId, true);
-    }
-
-    @Override
-    public ResponseEntity deleteForReset(String sentId) {
-        return delete(sentId, false);
-    }
-
-    private ResponseEntity delete(String sentId, boolean saveResetPoint) {
         HttpHeaders headers = headers();
 
         // Request Body 설정
@@ -338,16 +279,7 @@ public class MattermostUtilImpl implements MattermostUtil {
             if (e.getStatusCode().value() == 404 && isMissingPost(e.getResponseBodyAsString())) {
                 return ResponseEntity.noContent().build();
             }
-            log.error("mattermost delete error -> {}", e.toString());
-
-            if (saveResetPoint) {
-                ResetPointEntity resetPointEntity = ResetPointEntity.builder()
-                        .pointId(1)
-                        .pointExplain("mattermost delete error")
-                        .build();
-                resetPointREP.save(resetPointEntity);
-            }
-
+            log.error("Mattermost delete failed status={}", e.getStatusCode().value());
             throw e;
         }
     }

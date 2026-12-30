@@ -7,7 +7,6 @@ import com.service.batch.service.webhook.api.act.WebhookCTR;
 import com.service.batch.service.webhook.api.biz.WebhookSVCImpl;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
-import com.service.batch.utils.MattermostResetState;
 import com.service.batch.utils.MattermostUtilImpl;
 import com.service.batch.utils.enums.ChannelEnum;
 import org.h2.jdbcx.JdbcDataSource;
@@ -29,7 +28,6 @@ import java.util.*;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static com.service.batch.service.webhook.api.vo.WebhookEnum.*;
@@ -79,7 +77,7 @@ class FlowIntegrationTest {
         }
         var http = new RestTemplate();
         var server = MockRestServiceServer.bindTo(http).build();
-        var mattermost = new MattermostUtilImpl(http, null, mock(MattermostResetState.class),
+        var mattermost = new MattermostUtilImpl(http,
                 "https://mattermost.invalid", "fake-token");
         var commands = new WebhookSVCImpl(mattermost, null, null, null, null, null, null, null, reports, null);
         var controller = new WebhookCTR(null, commands, mattermost);

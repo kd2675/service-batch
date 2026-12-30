@@ -6,7 +6,6 @@ import com.service.batch.hotdeal.HotdealDigest;
 import com.service.batch.hotdeal.HotdealDm;
 import com.service.batch.hotdeal.HotdealEvents;
 import com.service.batch.hotdeal.HotdealSettings;
-import com.service.batch.utils.MattermostResetBlockedException;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.vo.MattermostPostVO;
 import lombok.extern.slf4j.Slf4j;
@@ -229,12 +228,6 @@ public class MattermostOutbox implements HealthIndicator {
                     log.warn("Hotdeal channel statistics unavailable: {}", unavailable.getClass().getSimpleName());
                 }
             }
-        } catch (MattermostResetBlockedException paused) {
-            jdbc.update("""
-                    UPDATE MATTERMOST_OUTBOX SET state = 'QUEUED', lease_until = NULL,
-                        not_before = TIMESTAMPADD(SECOND, 15, CURRENT_TIMESTAMP(6))
-                    WHERE id = ? AND state = 'SENDING'
-                    """, delivery.id());
         } catch (RuntimeException failure) {
             if (delivery.category().startsWith("hotdeal-")) {
                 log.error("Hotdeal delivery needs review: outboxId={} failure={}", delivery.id(), failure.getClass().getSimpleName());

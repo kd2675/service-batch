@@ -8,10 +8,8 @@ import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.service.coin.api.biz.ins.InsCoinService;
 import com.service.batch.service.lotto.biz.LottoService;
 import com.service.batch.service.market.flow.FlowCollector;
-import com.service.batch.service.reset.api.biz.Reset;
 import com.service.batch.service.sport.biz.ReserveSportSVC;
 import com.service.batch.service.stock.biz.StockService;
-import com.service.batch.utils.MattermostResetState;
 import org.example.core.request.BatchExecuteRequest;
 import org.example.core.request.BatchServiceRequest;
 import org.junit.jupiter.api.Test;
@@ -51,8 +49,6 @@ class BatchApiServiceImplTest {
     @Mock
     private LottoService lottoService;
     @Mock
-    private Reset reset;
-    @Mock
     private InsCoinService insCoinService;
     @Mock
     private StockService stockService;
@@ -62,8 +58,6 @@ class BatchApiServiceImplTest {
     private ReserveSportSVC reserveSportSVC;
     @Mock
     private MySqlNamedLock mySqlNamedLock;
-    @Mock
-    private MattermostResetState mattermostResetState;
     @Mock
     private Executor asyncTaskExecutor;
     @InjectMocks
@@ -75,22 +69,9 @@ class BatchApiServiceImplTest {
         verify(flowCollector).collect();
     }
 
-    @Test
-    void skipsNewsFlashBeforeCreatingMetadataDuringReset() throws Exception {
-        BatchExecuteRequest request = BatchExecuteRequest.sendNewsFlashJob();
-        when(jobRegistry.getJob("sendNewsFlashJob")).thenReturn(org.mockito.Mockito.mock(Job.class));
-        when(mattermostResetState.isResetting(any())).thenReturn(true);
-
-        BatchExecutionResult result = service.execute(request);
-
-        assertThat(result).isEqualTo(BatchExecutionResult.SKIPPED_RESETTING);
-        verify(jobLauncher, never()).run(any(), any());
-        verify(mySqlNamedLock, never()).runIfAcquired(any(), any());
-    }
-
     @ParameterizedTest
-    @ValueSource(strings = {"delNewsJob", "archiveNewsJob"})
-    void cleanupAndArchivalUseIndependentLocksOnAllPaths(String jobType) throws Exception {
+    @ValueSource(strings = {"delNewsJob", "archiveNewsJob", "sendNewsFlashJob"})
+    void newsJobsUseIndependentLocksOnAllPaths(String jobType) throws Exception {
         var request = BatchExecuteRequest.builder().jobType(jobType).build();
         when(jobRegistry.getJob(jobType)).thenReturn(org.mockito.Mockito.mock(Job.class));
         assertThat(service.executeAsync(request)).isEqualTo(BatchExecutionResult.SKIPPED_ALREADY_RUNNING);

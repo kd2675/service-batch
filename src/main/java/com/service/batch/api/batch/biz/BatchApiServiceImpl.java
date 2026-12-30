@@ -6,12 +6,9 @@ import com.service.batch.cron.job.HotdealJob;
 import com.service.batch.database.batch.MySqlNamedLock;
 import com.service.batch.service.coin.api.biz.ins.InsCoinService;
 import com.service.batch.service.lotto.biz.LottoService;
-import com.service.batch.service.reset.api.biz.Reset;
 import com.service.batch.service.sport.biz.ReserveSportSVC;
 import com.service.batch.service.stock.biz.StockService;
 import com.service.batch.service.market.flow.FlowCollector;
-import com.service.batch.utils.MattermostResetState;
-import com.service.batch.utils.enums.ChannelEnum;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
@@ -65,7 +62,6 @@ public class BatchApiServiceImpl implements BatchApiService{
             "buy",
             "buyPension",
             "checkPension",
-            "reset",
             "saveCoinDataBTC",
             "logCacheStats",
             FlowCollector.JOB,
@@ -76,13 +72,11 @@ public class BatchApiServiceImpl implements BatchApiService{
     private final JobRegistry jobRegistry;
 
     private final LottoService lottoService;
-    private final Reset reset;
     private final InsCoinService insCoinService;
     private final StockService stockService;
     private final FlowCollector flowCollector;
     private final ReserveSportSVC reserveSportSVC;
     private final MySqlNamedLock mySqlNamedLock;
-    private final MattermostResetState mattermostResetState;
     @Qualifier("asyncTaskExecutor")
     private final Executor asyncTaskExecutor;
     private final AtomicInteger running = new AtomicInteger();
@@ -123,11 +117,6 @@ public class BatchApiServiceImpl implements BatchApiService{
         String jobType = request.getJobType();
         log.info("Async batch execute request: jobType={}", jobType);
 
-        BatchExecutionResult skipResult = skipResult(jobType);
-        if (skipResult != null) {
-            return skipResult;
-        }
-
         if (!SINGLE_INSTANCE_JOB_TYPES.contains(jobType)) {
             asyncTaskExecutor.execute(() -> launchAsync(jobType));
             return BatchExecutionResult.ACCEPTED;
@@ -160,11 +149,6 @@ public class BatchApiServiceImpl implements BatchApiService{
         validateExecuteRequest(request);
         String jobType = request.getJobType();
         log.info("Batch execute request: jobType={}", jobType);
-        BatchExecutionResult skipResult = skipResult(jobType);
-        if (skipResult != null) {
-            return skipResult;
-        }
-
         if (!requireLock && !SINGLE_INSTANCE_JOB_TYPES.contains(jobType)) {
             requireCompleted(launch(jobType, parameters));
             return BatchExecutionResult.COMPLETED;
@@ -179,15 +163,6 @@ public class BatchApiServiceImpl implements BatchApiService{
         }
 
         return BatchExecutionResult.COMPLETED;
-    }
-
-    private BatchExecutionResult skipResult(String jobType) {
-        if (NewsJob.SEND_NEWS_FLASH_JOB.equals(jobType)
-                && mattermostResetState.isResetting(ChannelEnum.MATTERMOST_CHANNEL_NEWS_FLASH.getValue())) {
-            log.info("Batch execution skipped during Mattermost reset: {}", jobType);
-            return BatchExecutionResult.SKIPPED_RESETTING;
-        }
-        return null;
     }
 
     private void launchAsync(String jobType) {
@@ -258,7 +233,6 @@ public class BatchApiServiceImpl implements BatchApiService{
                 case "buy" -> lottoService.buy();
                 case "buyPension" -> lottoService.buyPension();
                 case "checkPension" -> lottoService.checkPension();
-                case "reset" -> reset.mattermostDelReset();
                 case "saveCoinDataBTC" -> insCoinService.saveCoinDataBTC();
                 case FlowCollector.JOB -> flowCollector.collect();
                 case "logCacheStats" -> stockService.logCacheStats();

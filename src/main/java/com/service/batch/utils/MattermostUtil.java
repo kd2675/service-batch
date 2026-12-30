@@ -1,7 +1,6 @@
 package com.service.batch.utils;
 
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
-import com.service.batch.utils.vo.MattermostChannelVO;
 import com.service.batch.utils.vo.MattermostPostVO;
 import org.springframework.http.ResponseEntity;
 
@@ -28,7 +27,5 @@ public interface MattermostUtil {
 
     Removal removeHotdealDigest(String postId, String message, long queuedAt, long cutoff);
 
-    ResponseEntity<MattermostChannelVO> selectAllChannel(String channelId);
     ResponseEntity delete(String sentId);
-    ResponseEntity deleteForReset(String sentId);
 }

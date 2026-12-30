@@ -8,21 +8,20 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 
 class MattermostDeliveryTest {
     private final RestTemplate http = new RestTemplate();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(http).build();
-    private final MattermostResetState reset = mock(MattermostResetState.class);
 
     @Test
     void postsNewMessagesToConfiguredChannelsOnly() {
-        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test/", "test-only");
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test/", "test-only");
         for (var channel : new ChannelEnum[]{ChannelEnum.MATTERMOST_CHANNEL_BOB, ChannelEnum.MATTERMOST_CHANNEL_BOT}) {
             server.expect(requestTo("http://mattermost.test/api/v4/posts")).andExpect(method(HttpMethod.POST))
                     .andExpect(header("Authorization", "Bearer test-only"))
@@ -42,7 +41,7 @@ class MattermostDeliveryTest {
 
     @Test
     void personalRepliesUseOnlyTheDirectChannelForTheWebhookUserAndConfirmOnce() throws Exception {
-        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test", "test-only");
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test", "test-only");
         var member = MemberEnum.YONG;
         var request = new com.fasterxml.jackson.databind.ObjectMapper().readValue("""
                 {"user_id":"%s","user_name":"another","channel_id":"untrusted","webhookType":"bob"}
@@ -64,7 +63,7 @@ class MattermostDeliveryTest {
 
     @Test
     void unconfirmedDmDoesNotFallBackToTheSharedChannel() {
-        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test", "test-only");
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test", "test-only");
         var request = new WebhookDTO();
         request.setUserId(MemberEnum.YONG.getUserTokenId());
         request.setWebhookType("bot");
@@ -77,28 +76,46 @@ class MattermostDeliveryTest {
     }
 
     @Test
-    void privateCommandFailuresDoNotResetSharedChannels() {
-        var points = mock(com.service.batch.database.batch.repository.ResetPointREP.class);
-        var sender = new MattermostUtilImpl(http, points, reset, "http://mattermost.test", "test-only");
+    void rejectedPrivateCommandsDoNotFallBackToSharedChannels() {
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test", "test-only");
         var request = new WebhookDTO();
         request.setUserId(MemberEnum.WOO.getUserTokenId());
         server.expect(requestTo("http://mattermost.test/api/v4/posts")).andRespond(withStatus(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> sender.sendWebhookDirect("개인 응답", request))
                 .isInstanceOf(org.springframework.web.client.HttpClientErrorException.class);
-        org.mockito.Mockito.verifyNoInteractions(points);
+        server.verify();
+    }
+
+    @Test
+    void repeatedFailuresCannotBlockTheNextChannelDelivery() {
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test", "test-only");
+        var target = ChannelEnum.MATTERMOST_CHANNEL_NEWS_FLASH.getValue();
+        for (int i = 0; i < 3; i++) {
+            server.expect(requestTo("http://mattermost.test/api/v4/posts")).andExpect(method(HttpMethod.POST))
+                    .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
+        }
+        server.expect(requestTo("http://mattermost.test/api/v4/posts")).andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.channel_id").value(target))
+                .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"id\":\"sent\",\"channel_id\":\"" + target + "\",\"message\":\"ok\"}"));
+
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> sender.sendCoinChannel("failed")).isInstanceOf(HttpServerErrorException.class);
+        }
+        assertThat(sender.sendNewsFlashChannel("ok").getBody().getId()).isEqualTo("sent");
         server.verify();
     }
 
     @Test
     void missingTokenStopsBeforeSending() {
-        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test", "");
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test", "");
         assertThatThrownBy(() -> sender.sendBotChannel("test")).isInstanceOf(IllegalStateException.class);
         server.verify();
     }
 
     @Test
     void rejectsMissingIdMismatchedChannelOrUnexpectedMessage() {
-        var sender = new MattermostUtilImpl(http, null, reset, "http://mattermost.test", "test-only");
+        var sender = new MattermostUtilImpl(http, "http://mattermost.test", "test-only");
         for (String response : new String[]{"{}", "{\"id\":\"id\",\"channel_id\":\"elsewhere\",\"message\":\"ok\"}",
                 "{\"id\":\"id\",\"channel_id\":\"expected\",\"message\":\"other\"}"}) {
             server.expect(requestTo("http://mattermost.test/api/v4/posts")).andRespond(

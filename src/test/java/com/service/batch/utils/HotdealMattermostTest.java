@@ -2,7 +2,6 @@ package com.service.batch.utils;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.service.batch.database.batch.repository.ResetPointREP;
 import com.service.batch.hotdeal.HotdealDigest;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
 import org.junit.jupiter.api.Test;
@@ -18,7 +17,6 @@ import org.springframework.web.client.RestTemplate;
 import static com.service.batch.utils.MattermostUtil.Removal.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.hamcrest.Matchers.endsWith;
-import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
@@ -29,8 +27,7 @@ class HotdealMattermostTest {
     private static final long QUEUED = 1_800_000_000_000L;
     private static final ObjectMapper JSON = new ObjectMapper();
     private final RestTemplate http = new RestTemplate();
-    private final ResetPointREP reset = mock(ResetPointREP.class);
-    private final MattermostUtilImpl api = new MattermostUtilImpl(http, reset, mock(MattermostResetState.class),
+    private final MattermostUtilImpl api = new MattermostUtilImpl(http,
             "http://mattermost.test/", "test");
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(http).build();
 
@@ -67,7 +64,6 @@ class HotdealMattermostTest {
         server.expect(requestTo(endsWith(POST))).andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess(post().toString(),MediaType.APPLICATION_JSON));
         assertThat(api.sendHotdealChannel("digest").getBody().getId()).isEqualTo(ID);
-        verifyNoInteractions(reset);
         server.verify();
     }
 
@@ -88,7 +84,6 @@ class HotdealMattermostTest {
                 .andRespond(withSuccess(body.toString(), MediaType.APPLICATION_JSON));
         assertThat(api.sendHotdealDirect("digest", dm).getBody().getId()).isEqualTo(ID);
         server.verify();
-        verifyNoInteractions(reset);
     }
 
     @Test
@@ -105,11 +100,10 @@ class HotdealMattermostTest {
                     .isInstanceOf(MattermostUnconfirmedException.class);
         }
         server.verify();
-        verifyNoInteractions(reset);
     }
 
     @Test
-    void mismatchedReadbackAndRejectionDoNotTriggerGlobalResetOrASecondPost() {
+    void mismatchedReadbackAndRejectionDoNotTriggerASecondPost() {
         bot();
         server.expect(requestTo(endsWith("/api/v4/posts"))).andRespond(withStatus(HttpStatus.CREATED)
                 .contentType(MediaType.APPLICATION_JSON).body(post().toString()));
@@ -119,7 +113,6 @@ class HotdealMattermostTest {
         server.expect(requestTo(endsWith("/api/v4/posts"))).andRespond(withStatus(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> api.sendHotdealChannel("digest")).isInstanceOf(MattermostUnconfirmedException.class);
         assertThatThrownBy(() -> api.sendHotdealChannel("digest")).isInstanceOf(HttpClientErrorException.Forbidden.class);
-        verifyNoInteractions(reset);
         server.verify();
     }
 
@@ -150,7 +143,6 @@ class HotdealMattermostTest {
         }
         thread(root, fault);
         assertThat(api.removeHotdealDigest(ID,"digest",QUEUED,QUEUED+60000)).isEqualTo(PROTECTED);
-        verifyNoInteractions(reset);
         server.verify();
     }
 
@@ -164,7 +156,6 @@ class HotdealMattermostTest {
                 .andRespond(withSuccess("{\"status\":\"OK\"}", MediaType.APPLICATION_JSON));
         assertThat(api.removeHotdealDigest(ID,"digest",QUEUED,QUEUED+4999)).isEqualTo(TOO_RECENT);
         assertThat(api.removeHotdealDigest(ID,"digest",QUEUED,QUEUED+5000)).isEqualTo(REMOVED);
-        verifyNoInteractions(reset);
         server.verify();
     }
 
@@ -184,7 +175,6 @@ class HotdealMattermostTest {
                 .isInstanceOf(HttpClientErrorException.NotFound.class);
         assertThatThrownBy(() -> api.removeHotdealDigest(ID,"digest",QUEUED,QUEUED+60000))
                 .isInstanceOf(IllegalStateException.class);
-        verifyNoInteractions(reset);
         server.verify();
     }
 }

@@ -6,7 +6,6 @@ import com.service.batch.service.webhook.api.biz.WebhookSVCImpl;
 import com.service.batch.service.webhook.api.dto.WebhookDTO;
 import com.service.batch.service.webhook.api.vo.MemberEnum;
 import com.service.batch.service.webhook.api.vo.WebhookEnum;
-import com.service.batch.utils.MattermostResetState;
 import com.service.batch.utils.MattermostUtil;
 import com.service.batch.utils.MattermostUtilImpl;
 import com.service.batch.utils.enums.ChannelEnum;
@@ -67,7 +66,7 @@ class HotdealCommandsTest {
     void bothWebhookRoutesConfirmExactlyOneReplyAndKeepSubscriptionsPrivate() {
         var http = new RestTemplate();
         var server = MockRestServiceServer.bindTo(http).build();
-        var sender = new MattermostUtilImpl(http, null, mock(MattermostResetState.class),
+        var sender = new MattermostUtilImpl(http,
                 "https://mattermost.invalid", "test-only");
         var handler = new HotdealCommands(store, settings, rules,
                 new StaticListableBeanFactory().getBeanProvider(MattermostOutbox.class), sender);
