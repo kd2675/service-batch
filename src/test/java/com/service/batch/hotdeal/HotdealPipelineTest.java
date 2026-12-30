@@ -1046,6 +1046,27 @@ class HotdealPipelineTest {
     }
 
     @Test
+    void reportsOnlyTheProductLinkInTheConfirmedChannelTable() {
+        var logger = (Logger) LoggerFactory.getLogger("second.operations.batch");
+        var captured = new ListAppender<ILoggingEvent>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            var direct = purchaseCard(2, 701, 33);
+            var fallback = filter("origin-ppomppu-702", "비공개 상품", 3200, "네이버");
+            String table = HotdealNotifications.results(List.of(direct, fallback));
+            HotdealEvents.confirmedLinks(table);
+            HotdealEvents.confirmedLinks(table.replace("상품 |", "제목 |"));
+            assertThat(captured.list).extracting(ILoggingEvent::getFormattedMessage).containsExactlyInAnyOrder(
+                    "event=hotdeal_links job=sendHotdealJob result=SENT shop=NAVER items=1 direct=0",
+                    "event=hotdeal_links job=sendHotdealJob result=SENT shop=OTHER items=1 direct=1");
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
+    }
+
+    @Test
     void verifiedPurchaseFollowsTheSamePostIntoSearchChannelAndDmWithoutChangingDedup() {
         settings.setChannelEnabled(true);
         settings.setDmEnabled(true);

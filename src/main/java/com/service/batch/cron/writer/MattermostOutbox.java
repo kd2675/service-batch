@@ -216,6 +216,19 @@ public class MattermostOutbox implements HealthIndicator {
                 }
                 sent.save(MattermostSentEntity.builder().sentId(postId).category(category).build());
             });
+            // Statistics cannot change a verified SENT delivery or trigger a retry.
+            if (HotdealDigest.matches(delivery.category())) {
+                try {
+                    HotdealEvents.confirmedLinks(delivery.message());
+                    var oldest = jdbc.queryForObject("""
+                            SELECT MIN(i.first_seen_at) FROM HOTDEAL_DELIVERY d
+                            JOIN HOTDEAL_ITEM i ON i.id=d.item_id WHERE d.outbox_id=?
+                            """, LocalDateTime.class, delivery.id());
+                    if (oldest != null) HotdealEvents.confirmedDelay(oldest);
+                } catch (RuntimeException unavailable) {
+                    log.warn("Hotdeal channel statistics unavailable: {}", unavailable.getClass().getSimpleName());
+                }
+            }
         } catch (MattermostResetBlockedException paused) {
             jdbc.update("""
                     UPDATE MATTERMOST_OUTBOX SET state = 'QUEUED', lease_until = NULL,

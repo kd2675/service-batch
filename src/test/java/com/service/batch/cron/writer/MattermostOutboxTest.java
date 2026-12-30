@@ -182,6 +182,58 @@ class MattermostOutboxTest {
     }
 
     @Test
+    void confirmedDigestReportsOnlyOneAggregateAndDelayEvenWhenPolledAgain() {
+        var db = new JdbcDataSource();
+        db.setURL("jdbc:h2:mem:metrics-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/ddl/mattermost_outbox.sql"),
+                new ClassPathResource("db/ddl/hotdeal_collection.sql")).execute(db);
+        var jdbc = new JdbcTemplate(db);
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(db);
+        var api = mock(MattermostUtil.class);
+        var outbox = new MattermostOutbox(db, manager, api, mock(MattermostSentREP.class));
+        var settings = new HotdealSettings();
+        settings.setEnabled(true);
+        settings.setChannelEnabled(true);
+        outbox.setHotdealSettings(settings);
+        var now = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
+        String table = """
+                | 상품 | 판매처 | 원장 API |
+                |:---|:---|:---|
+                | [상품](https://hotdealsheet.com/deal/1) | 쿠팡 | 핫딜시트 |
+                """;
+        new TransactionTemplate(manager).executeWithoutResult(status -> {
+            reserve(jdbc, outbox.enqueueDigest(now.minusMinutes(5), false, "rejected\n" + table),
+                    1, HotdealDigest.CHANNEL, 1);
+            reserve(jdbc, outbox.enqueueDigest(now, false, table), 2, HotdealDigest.CHANNEL, 1);
+        });
+        jdbc.update("UPDATE HOTDEAL_ITEM SET first_seen_at=? WHERE id=2", now.minusMinutes(3));
+        var response = mock(MattermostPostVO.class);
+        when(response.getId()).thenReturn("confirmed");
+        when(api.sendHotdealChannel(table)).thenReturn(ResponseEntity.status(201).body(response));
+        when(api.sendHotdealChannel("rejected\n" + table)).thenReturn(ResponseEntity.badRequest().build());
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("second.operations.batch");
+        var captured = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            outbox.sendNext();
+            outbox.sendNext();
+            outbox.sendNext();
+            var events = captured.list.stream().map(e -> e.getFormattedMessage()).toList();
+            assertThat(events).filteredOn(s -> s.startsWith("event=hotdeal_links ")).containsExactly(
+                    "event=hotdeal_links job=sendHotdealJob result=SENT shop=COUPANG items=1 direct=0");
+            assertThat(events).filteredOn(s -> s.startsWith("event=hotdeal_delay ")).singleElement()
+                    .satisfies(s -> assertThat(Long.parseLong(s.substring(s.indexOf("seconds=") + 8))).isGreaterThanOrEqualTo(180L));
+            assertThat(jdbc.queryForList("SELECT state FROM MATTERMOST_OUTBOX", String.class))
+                    .containsExactlyInAnyOrder("REVIEW", "SENT");
+            verify(api).sendHotdealChannel(table);
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
+    }
+
+    @Test
     void isolatedDmOnlyWorkerIgnoresChannelAndGeneralWorkAndRejectsUnknownDestinations() {
         var db = new JdbcDataSource();
         db.setURL("jdbc:h2:mem:dm-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");

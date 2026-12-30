@@ -69,6 +69,46 @@ public final class HotdealEvents {
 
     public enum Delivery { QUEUED, SENT, REVIEW }
 
+    public static void confirmedDelay(LocalDateTime firstSeen) {
+        long seconds = java.time.Duration.between(firstSeen, LocalDateTime.now(Deal.SEOUL)).getSeconds();
+        if (seconds >= 0) EVENTS.info("event=hotdeal_delay job=sendHotdealJob result=SENT seconds={}", seconds);
+    }
+
+    // The confirmed, immutable table is authoritative even if the next poll edits the item.
+    // Do not count the source, image or ledger link as a purchase, and never emit a URL.
+    public static void confirmedLinks(String message) {
+        var table = message.lines().filter(s -> s.startsWith("| ") && s.endsWith(" |"))
+                .map(s -> s.substring(2, s.length() - 2).split(" \\| ", -1)).toList();
+        if (table.size() < 2 || table.size() > HotdealDigest.MAX_ITEMS + 1) return;
+        var header = java.util.Arrays.asList(table.getFirst());
+        int product = header.indexOf("상품");
+        int merchant = header.indexOf("판매처");
+        if (product < 0 || merchant < 0 || !header.contains("원장 API")) return;
+        var shops = new java.util.TreeMap<String, int[]>();
+        for (var row : table.subList(1, table.size())) {
+            if (row.length != header.size()) return;
+            String cell = row[product];
+            int start = cell.lastIndexOf("](");
+            if (start < 0 || !cell.endsWith(")")) return;
+            String shop = switch (row[merchant].replace(" ", "")) {
+                case "쿠팡" -> "COUPANG";
+                case "G마켓", "지마켓" -> "GMARKET";
+                case "네이버", "스마트스토어" -> "NAVER";
+                case "카카오", "카카오선물하기" -> "KAKAO";
+                case "11번가" -> "ELEVEN";
+                case "롯데온", "롯데ON" -> "LOTTE";
+                case "29CM", "29cm" -> "CM29";
+                default -> "OTHER";
+            };
+            var counts = shops.computeIfAbsent(shop, ignored -> new int[2]);
+            counts[0]++;
+            if (PurchaseLink.checked(cell.substring(start + 2, cell.length() - 1), null) != null) counts[1]++;
+        }
+        shops.forEach((shop, counts) -> EVENTS.info(
+                "event=hotdeal_links job=sendHotdealJob result=SENT shop={} items={} direct={}",
+                shop, counts[0], counts[1]));
+    }
+
     public static void delivery(String category, Delivery result) {
         if (!category.startsWith("hotdeal-")) return;
         String target = category.endsWith("-dm") ? "DM" : "CHANNEL";

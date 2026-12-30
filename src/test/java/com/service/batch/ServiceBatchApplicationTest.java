@@ -413,10 +413,23 @@ class ServiceBatchApplicationTest {
         NewsEntity duplicate = article(existing.getLink(), "other provider");
         NewsEntity fresh = article("https://news.test/new", "fresh");
         StepSynchronizationManager.register(new StepExecution("insRssNewsStep", new JobExecution(2L)));
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("second.operations.batch");
+        var captured = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        captured.start();
+        logger.addAppender(captured);
         try {
+            new TransactionTemplate(crawlingTransaction).executeWithoutResult(status -> {
+                assertDoesNotThrow(() -> articles.write(new Chunk<>(List.of(duplicate))));
+                status.setRollbackOnly();
+            });
+            assertThat(captured.list).isEmpty();
             new TransactionTemplate(crawlingTransaction).executeWithoutResult(
                     status -> assertDoesNotThrow(() -> articles.write(new Chunk<>(List.of(duplicate, fresh, fresh)))));
+            assertThat(captured.list).extracting(e -> e.getFormattedMessage())
+                    .containsExactly("event=news_store job=insRssNewsJob result=COMMITTED observed=3 added=1");
         } finally {
+            logger.detachAppender(captured);
+            captured.stop();
             StepSynchronizationManager.release();
         }
 
@@ -424,7 +437,7 @@ class ServiceBatchApplicationTest {
         assertThat(news.headlines(publication, publication.plusHours(1))).hasSize(2);
         assertThat(news.headlines(publication.minusHours(1), publication)).isEmpty();
         assertThat(news.findAll()).extracting(NewsEntity::getTitle).containsExactlyInAnyOrder("original", "fresh");
-        verify(namedLock).holdUntilTransactionCompletes("service-batch:news-insert");
+        verify(namedLock, times(2)).holdUntilTransactionCompletes("service-batch:news-insert");
     }
 
     private static NewsEntity article(String link, String title) {
