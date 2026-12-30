@@ -166,7 +166,17 @@ class HotdealStore {
             update += ", title=?, currency=?, price_amount=?, shipping_amount=?, merchant=?, category=?, posted_at=?,"
                     + " thumbnail_url=COALESCE(?,thumbnail_url)";
         }
-        if (Deal.UJU.equals(feed)) update += ", origin_url=COALESCE(origin_url,?), product_key=COALESCE(product_key,?)";
+        if (Deal.UJU.equals(feed)) {
+            // A missing card cannot replace verified evidence. A conflicting or invalid card
+            // must not direct the original post to a different seller or product.
+            update += """
+                    , purchase_url=CASE WHEN ? IS NULL THEN purchase_url
+                        WHEN origin_url IS NOT NULL AND origin_url<>? THEN NULL
+                        WHEN product_key IS NOT NULL AND product_key<>COALESCE(?, '') THEN NULL
+                        ELSE ? END,
+                      origin_url=COALESCE(origin_url,?), product_key=COALESCE(product_key,?)
+                    """;
+        }
         if (sheet) {
             update += """
                     , link=CASE WHEN ? THEN ? ELSE link END,
@@ -184,14 +194,15 @@ class HotdealStore {
             var args = new ArrayList<Object>(Arrays.asList(item.provider(), item.key(), item.source(),
                     item.title(), item.link(), item.currency(), item.price(), item.shipping(), item.merchant(), item.category(),
                     item.postedAt(), now, now, publication.fallback(), item.expired(), channel && !wait, dm && !wait,
-                    channel && wait, dm && wait, item.thumbnail(), item.originUrl(), item.productKey(), item.postKey(), now, item.expired(), item.postKey()));
+                    channel && wait, dm && wait, item.thumbnail(), item.originUrl(), item.productKey(), item.postKey(),
+                    item.purchaseUrl(), now, item.expired(), item.postKey()));
             if (!rss) {
                 args.addAll(Arrays.asList(item.title(), item.currency(), item.price(), item.shipping(),
                         item.merchant(), item.category(), item.postedAt(), item.thumbnail()));
             }
             if (Deal.UJU.equals(feed)) {
-                args.add(item.originUrl());
-                args.add(item.productKey());
+                args.addAll(Arrays.asList(item.originUrl(), item.originUrl(), item.productKey(), item.purchaseUrl(),
+                        item.originUrl(), item.productKey()));
             }
             if (sheet) args.addAll(List.of(item.hasOriginalLink(), item.link(), fresh, fresh));
             rows.add(args.toArray());
@@ -200,8 +211,8 @@ class HotdealStore {
                 INSERT INTO HOTDEAL_ITEM (provider, external_key, source_site, title, link, currency, price_amount,
                   shipping_amount, merchant, category, posted_at, first_seen_at, last_seen_at,
                   is_fallback, is_expired, channel_pending, dm_pending, channel_on_confirmation, dm_on_confirmation,
-                  thumbnail_url, origin_url, product_key, post_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  thumbnail_url, origin_url, product_key, post_key, purchase_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                 """ + update, rows);
         var expired = items.stream().filter(Deal::expired)
@@ -245,7 +256,9 @@ class HotdealStore {
         sql.append(" ORDER BY posted_at DESC, id DESC LIMIT ? OFFSET ?");
         args.add(query.size() + 1);
         args.add(query.page() * query.size());
-        return jdbc.query(sql.toString(), (rs, index) -> read(rs), args.toArray());
+        var deals = jdbc.query(sql.toString(), (rs, index) -> read(rs), args.toArray());
+        var purchases = purchasesFor(deals);
+        return deals.stream().map(deal -> withPurchase(deal, purchases)).toList();
     }
 
     record Feed(String name, String result, LocalDateTime attempt, LocalDateTime success,
@@ -282,7 +295,7 @@ class HotdealStore {
     }
 
     List<Item> pending(LocalDateTime now, boolean channel, boolean dm, boolean fallback) {
-        return jdbc.query("""
+        var items = jdbc.query("""
                 SELECT * FROM HOTDEAL_ITEM
                 WHERE ((channel_pending=TRUE AND ? AND first_seen_at >= ?) OR (dm_pending=TRUE AND ? AND posted_at >= ?))
                   AND (is_fallback=FALSE OR ?) AND is_expired=FALSE AND posted_at <= ?
@@ -292,6 +305,46 @@ class HotdealStore {
                         && !rs.getObject("first_seen_at", LocalDateTime.class).isBefore(now.minusHours(24)),
                 rs.getBoolean("dm_pending") && dm && !rs.getObject("posted_at", LocalDateTime.class).isBefore(now.minusHours(1))),
                 channel, now.minusHours(24), dm, now.minusHours(1), fallback, now);
+        var purchases = purchasesFor(items.stream().map(Item::deal).toList());
+        if (purchases.isEmpty()) return items;
+        return items.stream().map(i -> new Item(i.id(), withPurchase(i.deal(), purchases),
+                i.fallback(), i.channel(), i.dm())).toList();
+    }
+
+    // Share a verified destination only for the exact same board post. Different options
+    // can share a product_key, so compare the complete normalized URLs, case-sensitively.
+    private Map<String, Deal> purchasesFor(List<Deal> deals) {
+        var keys = deals.stream().filter(d -> !Deal.UJU.equals(d.provider()) && d.purchaseUrl() == null)
+                .map(Deal::postKey).filter(Objects::nonNull).distinct().toList();
+        var result = new LinkedHashMap<String, Deal>();
+        if (keys.isEmpty()) return result;
+        var conflicts = new java.util.HashSet<String>();
+        String marks = String.join(",", java.util.Collections.nCopies(keys.size(), "?"));
+        jdbc.query("SELECT * FROM HOTDEAL_ITEM WHERE provider='UJU' AND is_expired=FALSE"
+                + " AND (purchase_url IS NOT NULL OR product_key IS NOT NULL) AND post_key IN (" + marks + ")", rs -> {
+            Deal peer = read(rs);
+            String post = rs.getString("post_key");
+            if (peer.purchaseUrl() == null || !post.equals(peer.postKey())) {
+                conflicts.add(post);
+                return;
+            }
+            Deal prior = result.putIfAbsent(post, peer);
+            if (prior != null && (!prior.purchaseUrl().equals(peer.purchaseUrl())
+                    || !prior.currency().equals(peer.currency()) || !Objects.equals(prior.price(), peer.price())
+                    || !prior.comparableMerchant().equals(peer.comparableMerchant()))) conflicts.add(post);
+        }, keys.toArray());
+        conflicts.forEach(result::remove);
+        return result;
+    }
+
+    private static Deal withPurchase(Deal deal, Map<String, Deal> purchases) {
+        if (Deal.UJU.equals(deal.provider()) || deal.purchaseUrl() != null) return deal;
+        var peer = purchases.get(deal.postKey());
+        if (peer == null || !deal.currency().equals(peer.currency())) return deal;
+        if (deal.price() != null && peer.price() != null && !deal.price().equals(peer.price())) return deal;
+        if (!deal.merchant().isBlank() && !peer.merchant().isBlank()
+                && !deal.comparableMerchant().equals(peer.comparableMerchant())) return deal;
+        return deal.withPurchase(peer.purchaseUrl());
     }
 
     // A sheet row may have won the channel slot while the other ledger carries the
@@ -333,7 +386,7 @@ class HotdealStore {
                 rs.getString("title"), rs.getString("link"), rs.getString("currency"), rs.getBigDecimal("price_amount"),
                 rs.getBigDecimal("shipping_amount"), rs.getString("merchant"), rs.getString("category"),
                 rs.getObject("posted_at", LocalDateTime.class), rs.getBoolean("is_expired"), rs.getString("thumbnail_url"),
-                rs.getString("origin_url"), rs.getString("product_key"));
+                rs.getString("origin_url"), rs.getString("product_key"), rs.getString("purchase_url"));
     }
 
     // Keep the actual sent terms stable when the collector edits the current listing.

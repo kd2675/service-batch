@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS HOTDEAL_ITEM (
     origin_url VARCHAR(512) NULL,
     product_key VARCHAR(40) NULL,
     post_key VARCHAR(56) NULL,
+    purchase_url VARCHAR(512) NULL,
     UNIQUE KEY uq_hotdeal_post (provider, external_key),
     KEY idx_hotdeal_channel (channel_pending, posted_at),
     KEY idx_hotdeal_dm (dm_pending, posted_at),

@@ -1,7 +1,10 @@
 package com.service.batch.hotdeal;
 
+import org.springframework.web.util.UriUtils;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -12,7 +15,14 @@ import java.util.regex.Pattern;
 
 record Deal(String provider, String key, String source, String title, String link,
             String currency, BigDecimal price, BigDecimal shipping, String merchant, String category,
-            LocalDateTime postedAt, boolean expired, String thumbnail, String originUrl, String productKey) {
+            LocalDateTime postedAt, boolean expired, String thumbnail, String originUrl, String productKey,
+            String purchaseUrl) {
+    Deal(String provider, String key, String source, String title, String link, String currency,
+         BigDecimal price, BigDecimal shipping, String merchant, String category, LocalDateTime postedAt,
+         boolean expired, String thumbnail, String originUrl, String productKey) {
+        this(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired,
+                thumbnail, originUrl, productKey, null);
+    }
     Deal(String provider, String key, String source, String title, String link, String currency,
          BigDecimal price, BigDecimal shipping, String merchant, String category, LocalDateTime postedAt,
          boolean expired, String thumbnail, String originUrl) {
@@ -52,6 +62,7 @@ record Deal(String provider, String key, String source, String title, String lin
 
     Deal {
         thumbnail = HotdealThumbnails.checked(thumbnail);
+        purchaseUrl = PurchaseLink.checked(purchaseUrl, productKey);
         title = clean(title);
         merchant = clean(merchant);
         category = clean(category);
@@ -191,24 +202,50 @@ record Deal(String provider, String key, String source, String title, String lin
         return boardId() != null;
     }
 
+    static String sheetLink(String key) {
+        return "https://hotdealsheet.com/deal/" + UriUtils.encode(key, StandardCharsets.UTF_8);
+    }
+
+    String ledgerUrl() {
+        if (SHEET.equals(provider)) return sheetLink(key);
+        if (UJU.equals(provider) && key.matches("[0-9]{1,19}")) return "https://ujudeal.com/deal/" + key;
+        return null;
+    }
+
+    String sourceUrl() {
+        if (UjuOrigin.GOLD_BOX.equals(source)) {
+            var origin = UjuOrigin.fromUrl(originUrl);
+            return origin != null && source.equals(origin.site()) ? origin.url() : null;
+        }
+        var board = DealSource.fromSlug(source);
+        String number = postNumber();
+        return board != null && number != null ? board.link(number) : null;
+    }
+
     Deal asExpired() {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail, originUrl, productKey);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, true, thumbnail, originUrl, productKey, purchaseUrl);
     }
 
     Deal withThumbnail(String url) {
-        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url, originUrl, productKey);
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category, postedAt, expired, url, originUrl, productKey, purchaseUrl);
     }
 
     Deal withOrigin(UjuOrigin origin) {
         if (!UJU.equals(provider) || origin == null) return this;
         return new Deal(provider, key, origin.site(), title, link, currency, price, shipping, merchant,
-                category, postedAt, expired, thumbnail, origin.url(), productKey);
+                category, postedAt, expired, thumbnail, origin.url(), productKey, purchaseUrl);
     }
 
     Deal withProduct(String product) {
         if (product == null) return this;
         return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category,
-                postedAt, expired, thumbnail, originUrl, product);
+                postedAt, expired, thumbnail, originUrl, product, purchaseUrl);
+    }
+
+    Deal withPurchase(String url) {
+        if (url == null) return this;
+        return new Deal(provider, key, source, title, link, currency, price, shipping, merchant, category,
+                postedAt, expired, thumbnail, originUrl, productKey, url);
     }
 
     boolean fresh(LocalDateTime now) {

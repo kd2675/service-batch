@@ -34,6 +34,7 @@ public class HotdealNotifications {
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private static final Pattern GRAPHEME = Pattern.compile("\\X");
     private static final int TITLE_LIMIT = 36;
+    private static final int MESSAGE_LIMIT = 15_000;
     private final HotdealStore store;
     private final HotdealSettings settings;
     private final HotdealAlimEntityREP subscriptions;
@@ -98,10 +99,16 @@ public class HotdealNotifications {
         for (var entry : grouped.entrySet()) {
             var target = entry.getKey();
             var rows = entry.getValue();
-            for (int start = 0; start < rows.size(); start += 5) {
-                var batch = rows.subList(start, Math.min(start + 5, rows.size()));
-                String id = outbox.enqueueHotdealDm(target.channel(), target.fallback(), render(batch, true));
-                for (Row row : batch) store.reserved(row.item(), target.channel(), id, now);
+            for (int start = 0; start < rows.size();) {
+                int end = Math.min(start + 5, rows.size());
+                String message = render(rows.subList(start, end), true);
+                while (message.length() > MESSAGE_LIMIT && end > start + 1) {
+                    message = render(rows.subList(start, --end), true);
+                }
+                if (message.length() > MESSAGE_LIMIT) throw new IllegalStateException("Oversized hotdeal DM row");
+                String id = outbox.enqueueHotdealDm(target.channel(), target.fallback(), message);
+                for (Row row : rows.subList(start, end)) store.reserved(row.item(), target.channel(), id, now);
+                start = end;
                 deliveries++;
             }
         }
@@ -159,7 +166,7 @@ public class HotdealNotifications {
         for (int start = 0; start < selected.size();) {
             int end = Math.min(start + HotdealDigest.MAX_ITEMS, selected.size());
             // At most one part per item. Reserve enough space for the widest possible page counter.
-            while (end > start && digest(selected.subList(start, end), selected.size(), selected.size(), now).length() > 15000) {
+            while (end > start && digest(selected.subList(start, end), selected.size(), selected.size(), now).length() > MESSAGE_LIMIT) {
                 end--;
             }
             if (end == start) throw new IllegalStateException("Oversized hotdeal row");
@@ -200,7 +207,7 @@ public class HotdealNotifications {
         String page = parts == 1 ? "" : " · " + part + "/" + parts;
         return "**새 핫딜 " + rows.size() + "건**" + page + " · " + TIME.format(now) + " 기준 · " + HotdealDigest.INTERVAL_MINUTES
                 + "분 간격\n\n" + render(rows, false)
-                + "\n\n한국시간 · 봇 채널에서 더 보기 `$핫딜 0 10` · 가격과 판매 여부는 원문에서 확인해 주세요.";
+                + "\n\n한국시간 · 봇 채널에서 더 보기 `$핫딜 0 10` · 결제 전 판매처에서 가격과 구매 조건을 확인해 주세요.";
     }
 
     static String render(List<Row> rows, boolean dm) {
@@ -236,9 +243,10 @@ public class HotdealNotifications {
     }
 
     private static void append(MattermostTable table, Deal deal, String first, boolean images) {
-        var cells = new ArrayList<>(List.of(first, link(shortTitle(deal.title()), deal.link()), amount(deal.price(), deal.currency()),
+        String destination = deal.purchaseUrl() != null ? deal.purchaseUrl() : deal.link();
+        var cells = new ArrayList<>(List.of(first, link(shortTitle(deal.title()), destination), amount(deal.price(), deal.currency()),
                 BigDecimal.ZERO.equals(deal.shipping()) ? "무료" : amount(deal.shipping(), deal.currency()),
-                deal.merchant(), Deal.ledger(deal.provider()), deal.site()));
+                deal.merchant(), link(Deal.ledger(deal.provider()), deal.ledgerUrl()), link(deal.site(), deal.sourceUrl())));
         if (images) cells.add(1, MattermostTable.image(deal.thumbnail(), 56));
         table.row(cells.toArray());
     }

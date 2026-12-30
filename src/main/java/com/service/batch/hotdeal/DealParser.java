@@ -80,7 +80,7 @@ final class DealParser {
             if (!key.matches("[^/?#\\s\\\\]{1,512}") || key.equals(".") || key.equals("..")) return null;
             String currency = item.getString("currency");
             String title = displayText(item.getString("title"));
-            String link = "https://hotdealsheet.com/deal/" + UriUtils.encode(key, StandardCharsets.UTF_8);
+            String link = sheetLink(key);
             return new Deal(SHEET, key, site.name(), title, link, currency,
                     sheetPrice(title, currency, amount(item, "price")), amount(item, "shippingFee"),
                     displayText(item.optString("merchant")), displayText(item.optString("category")),
@@ -169,7 +169,7 @@ final class DealParser {
                     var origin = DealSource.fromSlug(suffix.group(1));
                     if (origin == null) continue;
                     site = origin.name();
-                    link = prefix + UriUtils.encode(key, StandardCharsets.UTF_8);
+                    link = sheetLink(key);
                 } else if (UJU.equals(provider)) {
                     if (!link.matches("https://ujudeal\\.com/deal/[0-9]+")) continue;
                     key = link.substring(link.lastIndexOf('/') + 1);

@@ -85,7 +85,7 @@ public class HotdealCommands {
         String next = rows.size() > count && (query.page() + 2) * query.size() <= HotdealQuery.WINDOW
                 ? " · 다음 페이지 번호 " + (query.page() + 1) : "";
         return "**핫딜** · 최근 7일 · 페이지 " + query.page() + " · " + count + "건" + next + "\n\n"
-                + body + "\n\n한국시간 기준 · 종료 표시 제외 · 구매 전 가격과 판매 여부를 확인해 주세요.";
+                + body + "\n\n한국시간 기준 · 종료 표시 제외 · 상품명은 확인된 판매처로 연결하며, 구매 주소가 없으면 기존 글을 엽니다.";
     }
 
     private String status() {

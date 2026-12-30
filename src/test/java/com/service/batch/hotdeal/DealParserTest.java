@@ -305,6 +305,8 @@ class DealParserTest {
         var offer = cards.enrich(price, true, false);
         assertThat(offer.site()).isEqualTo("쿠팡 골드박스");
         assertThat(offer.originUrl()).isEqualTo("https://www.coupang.com/vp/products/8710015911");
+        assertThat(offer.purchaseUrl()).isEqualTo(gold);
+        assertThat(cards.enrich(price, false, true).purchaseUrl()).isNull();
         assertThat(offer.provider()).isEqualTo("UJU");
         assertThat(offer.link()).isEqualTo(price.link());
         assertThat(offer.hasOriginalLink()).isFalse();

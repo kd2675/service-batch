@@ -113,7 +113,7 @@ class HotdealCommandsTest {
                 "USD", new BigDecimal("29.95"), BigDecimal.ZERO, "몰", "", NOW, false);
         when(store.search(eq(new HotdealQuery(List.of(), 0, 5)), any())).thenReturn(Collections.nCopies(6, deal));
         var reply = publicReply("$핫딜");
-        assertThat(reply).contains("페이지 0", "다음 페이지 번호 1", "29.95 USD", "무료", "원장 API | 출처", "핫딜시트 | 클리앙", "13:50")
+        assertThat(reply).contains("페이지 0", "다음 페이지 번호 1", "29.95 USD", "무료", "원장 API | 출처", "[핫딜시트](https://hotdealsheet.com/deal/k) | 클리앙", "13:50")
                 .doesNotContain("@all").contains("제품 ｜ ＠all");
         assertThat(reply.lines().filter(line -> line.contains("https://hotdealsheet.com/deal/k"))).hasSize(5);
         verifyNoInteractions(rules);

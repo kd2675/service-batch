@@ -114,7 +114,8 @@ class HotdealPipelineTest {
         assertThat(store.origins(NOW)).hasSize(3);
         assertThat(store.origins(NOW.plusDays(1).plusSeconds(1))).isEmpty();
         assertThat(HotdealNotifications.results(List.of(sheet,direct,uju)))
-                .contains("핫딜시트 | 뽐뿌", "직접 수집 | 뽐뿌", "우주딜 | 미확인").doesNotContain("우주딜 | 우주딜");
+                .contains("[핫딜시트](https://hotdealsheet.com/deal/k) | 뽐뿌",
+                        "직접 수집 | [뽐뿌](" + DealSource.PPOMPPU.link("5") + ")", "우주딜 | 미확인").doesNotContain("우주딜 | 우주딜");
     }
 
     @Test
@@ -215,7 +216,8 @@ class HotdealPipelineTest {
         assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
         assertThat(count("MATTERMOST_OUTBOX")).isEqualTo(2);
         assertThat(jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class)).allSatisfy(message ->
-                assertThat(message).contains("101", "미상", "상품", "무료", "＠channel", "원장 API | 출처", "핫딜시트 | 뽐뿌").doesNotContain("900","@channel"));
+                assertThat(message).contains("101", "미상", "상품", "무료", "＠channel", "원장 API | 출처",
+                        "[핫딜시트](https://hotdealsheet.com/deal/item-ppomppu-101) | [뽐뿌](" + DealSource.PPOMPPU.link("101") + ")").doesNotContain("900","@channel"));
         verifyNoInteractions(messages);
     }
 
@@ -793,6 +795,27 @@ class HotdealPipelineTest {
     }
 
     @Test
+    void longEncodedLinksFitDmLimitWithoutDroppingItems() {
+        settings.setDmEnabled(true);
+        subscribe("상품", "새");
+        var deals = IntStream.range(1, 6).mapToObj(i -> {
+            String key = "한".repeat(200) + "-ppomppu-" + i;
+            return new Deal("SHEET", key, "PPOMPPU", "상품 " + i, Deal.sheetLink(key), "KRW",
+                    null, null, "몰", "", NOW, false);
+        }).toList();
+        store.snapshot("SHEET", deals, NOW, HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, false, true), null);
+        assertThat(queueAt(2)).isEqualTo(2);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(5);
+        var bodies = jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class);
+        assertThat(bodies).allSatisfy(body -> assertThat(body).hasSizeLessThanOrEqualTo(15000));
+        for (Deal deal : deals) {
+            assertThat(String.join("\n", bodies)).containsOnlyOnce("[" + deal.title() + "](" + deal.link() + ")");
+        }
+        assertThat(queueAt(7)).isZero();
+    }
+
+    @Test
     void channelDigestPreservesAllLongLinksAcrossParts() {
         settings.setChannelEnabled(true);
         var deals = new java.util.ArrayList<Deal>();
@@ -830,7 +853,8 @@ class HotdealPipelineTest {
         assertThat(count("HOTDEAL_DELIVERY")).isOne();
         assertThat(count("HOTDEAL_ITEM WHERE thumbnail_url IS NOT NULL")).isOne();
         assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
-                .contains("이미지", "![](" + thumb + " =56x56)", "핫딜시트 | 뽐뿌", "우주딜 상품 2")
+                .contains("이미지", "![](" + thumb + " =56x56)", "우주딜 상품 2",
+                        "[핫딜시트](https://hotdealsheet.com/deal/item-ppomppu-2) | [뽐뿌](" + DealSource.PPOMPPU.link("2") + ")")
                 .doesNotContain("ujudeal.com/deal/2");
         assertThat(queueAt(12)).isZero();
         verify(client, times(2)).get(UJU_SITE, null);
@@ -922,7 +946,8 @@ class HotdealPipelineTest {
         collector.collect(NOW.plusMinutes(5));
         assertThat(queueAt(7)).isOne();
         assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
-                .contains("우주딜 | 뽐뿌", "https://ujudeal.com/deal/2").doesNotContain("미확인");
+                .contains("[우주딜 상품 2](https://ujudeal.com/deal/2)",
+                        "[우주딜](https://ujudeal.com/deal/2) | [뽐뿌](" + DealSource.PPOMPPU.link("777") + ")").doesNotContain("미확인");
         collector.collect(NOW.plusMinutes(10));
         assertThat(queueAt(12)).isZero();
         assertThat(store.search(HotdealQuery.parse("우주딜,뽐뿌", false), NOW.plusMinutes(11)))
@@ -965,7 +990,7 @@ class HotdealPipelineTest {
                     "result=OBSERVED feed=UJU_RSS site=COUPANG_GOLD observed=1 added=0")
                     .doesNotContain("https:", "상품", "products/3223");
             assertThat(HotdealNotifications.results(store.search(HotdealQuery.parse("우주딜,쿠팡 골드박스",false),NOW.plusMinutes(21))))
-                    .contains("우주딜 | 쿠팡 골드박스");
+                    .contains("[우주딜](https://ujudeal.com/deal/2) | [쿠팡 골드박스](https://www.coupang.com/vp/products/3223)");
             assertThat(store.search(HotdealQuery.parse("미확인",false),NOW.plusMinutes(21))).isEmpty();
             assertThat(queueAt(22)).isZero();
             assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
@@ -980,6 +1005,126 @@ class HotdealPipelineTest {
         return new Deal("SHEET", slug, "PPOMPPU", title, "https://hotdealsheet.com/deal/" + slug,
                 "KRW", price == null ? null : java.math.BigDecimal.valueOf(price),
                 java.math.BigDecimal.ZERO, merchant, "", NOW, false);
+    }
+
+    private Deal purchaseCard(int id, int post, int option) {
+        var cards = UjuCards.parse("""
+                <article class="deal-card" data-id="%1$d" data-source="뽐뿌">
+                  <a class="deal-title-link" href="/deal/%1$d"></a>
+                  <a class="source" href="https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&amp;no=%2$d"></a>
+                  <a class="btn-buy" href="https://www.coupang.com/vp/products/7?tracking=private&amp;itemId=%3$d"></a>
+                </article>
+                """.formatted(id, post, option));
+        return cards.enrich(DealParser.uju(uju(id).text()).getFirst(), true, false);
+    }
+
+    @Test
+    void addingPurchaseColumnKeepsExistingLinksAndDeliveryHistoryWithoutInferringAnOption() throws Exception {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        var pub = new HotdealStore.Publication(true, false, true, false);
+        var peer = purchaseCard(3, 801, 44);
+        store.snapshot("UJU", List.of(peer), NOW, HotdealStore.State.NEW, pub, null);
+        jdbc.execute("ALTER TABLE HOTDEAL_ITEM DROP COLUMN purchase_url");
+        // H2's MySQL mode covers the column addition, not MySQL's online DDL algorithm.
+        var upgrade = new ClassPathResource("db/ddl/hotdeal_upgrade_purchase_url.sql");
+        jdbc.execute(upgrade.getContentAsString(StandardCharsets.UTF_8).replace(", ALGORITHM=INSTANT", ""));
+        var query = HotdealQuery.parse("우주딜", false);
+        assertThat(store.search(query, NOW)).singleElement().satisfies(row -> {
+            assertThat(row.purchaseUrl()).isNull();
+            assertThat(row.productKey()).isEqualTo("coupang:7");
+            assertThat(row.postKey()).isEqualTo(peer.postKey());
+            assertThat(HotdealNotifications.results(List.of(row))).contains("[우주딜 상품 3](" + peer.link() + ")");
+        });
+        assertThat(queueAt(2)).isOne();
+        store.snapshot("UJU", List.of(peer), NOW.plusMinutes(5), HotdealStore.State.NEW, pub, null);
+        assertThat(store.search(query, NOW.plusMinutes(6)).getFirst().purchaseUrl()).isEqualTo(peer.purchaseUrl());
+        assertThat(queueAt(7)).isZero();
+        assertThat(count("HOTDEAL_DELIVERY")).isOne();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .contains("[우주딜 상품 3](" + peer.link() + ")").doesNotContain(peer.purchaseUrl());
+    }
+
+    @Test
+    void verifiedPurchaseFollowsTheSamePostIntoSearchChannelAndDmWithoutChangingDedup() {
+        settings.setChannelEnabled(true);
+        settings.setDmEnabled(true);
+        settings.setPublishFallback(true);
+        subscribe("상품", "새");
+        var sheet = filter("sale-ppomppu-701", "새 상품", 3200, "몰");
+        var peer = purchaseCard(2, 701, 33);
+        String shop = "https://www.coupang.com/vp/products/7?itemId=33";
+        store.snapshot("SHEET", List.of(sheet), NOW, HotdealStore.State.NEW,
+                new HotdealStore.Publication(false, false, true, true), null);
+        store.snapshot("UJU", List.of(peer), NOW, HotdealStore.State.NEW,
+                new HotdealStore.Publication(true, false, true, true), null);
+        assertThat(count("HOTDEAL_ITEM WHERE purchase_url IS NOT NULL")).isOne();
+        assertThat(jdbc.queryForObject("SELECT purchase_url FROM HOTDEAL_ITEM WHERE provider='UJU'", String.class))
+                .isEqualTo(shop);
+        var results = store.search(HotdealQuery.parse("핫딜시트", false), NOW);
+        assertThat(results).singleElement().satisfies(d -> {
+            assertThat(d.link()).isEqualTo(sheet.link());
+            assertThat(d.purchaseUrl()).isEqualTo(shop);
+            assertThat(d.productKey()).isNull();
+        });
+        String primary = "[새 상품](" + shop + ")";
+        assertThat(HotdealNotifications.results(results)).contains(primary);
+        assertThat(queueAt(2)).isEqualTo(2);
+        assertThat(count("HOTDEAL_DELIVERY")).isEqualTo(2);
+        assertThat(count("HOTDEAL_DUPLICATE WHERE reason='POST'")).isEqualTo(2);
+        assertThat(jdbc.queryForList("SELECT message FROM MATTERMOST_OUTBOX", String.class))
+                .hasSize(2).allSatisfy(message -> assertThat(message).contains("](" + shop + ")",
+                        "[뽐뿌](" + DealSource.PPOMPPU.link("701") + ")").doesNotContain("tracking", "private"));
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX WHERE category='hotdeal-digest'", String.class))
+                .contains(primary, "[핫딜시트](" + sheet.link() + ")");
+        assertThat(queueAt(7)).isZero();
+        verifyNoInteractions(messages, client);
+    }
+
+    @Test
+    void differentPostPriceSellerOrConflictingOptionsNeverSupplyAnotherRowsLink() {
+        var watch = new HotdealStore.Publication(false, false, false, false);
+        var matches = filter("same-ppomppu-44", "상품", 3200, "몰");
+        store.snapshot("SHEET", List.of(matches, filter("other-ppomppu-45", "상품", 3200, "몰"),
+                filter("price-ppomppu-44", "상품", 4100, "몰"), filter("shop-ppomppu-44", "상품", 3200, "다른몰")),
+                NOW, HotdealStore.State.NEW, watch, null);
+        store.snapshot("UJU", List.of(purchaseCard(1, 44, 2)), NOW, HotdealStore.State.NEW, watch, null);
+        var query = HotdealQuery.parse("핫딜시트", false);
+        assertThat(store.search(query, NOW)).filteredOn(d -> d.purchaseUrl() != null).extracting(Deal::key)
+                .containsExactly(matches.key());
+        store.snapshot("UJU", List.of(purchaseCard(2, 44, 3)), NOW, HotdealStore.State.NEW, watch, null);
+        assertThat(store.search(query, NOW)).allSatisfy(d -> assertThat(d.purchaseUrl()).isNull());
+        assertThat(HotdealNotifications.results(store.search(query, NOW))).contains("[상품](" + matches.link() + ")");
+        // Even identical links cannot establish a single seller when the cards disagree.
+        jdbc.update("UPDATE HOTDEAL_ITEM SET purchase_url=?, merchant=? WHERE provider='UJU' AND external_key='2'",
+                purchaseCard(1, 44, 2).purchaseUrl(), "다른몰");
+        assertThat(store.search(query, NOW)).allSatisfy(d -> assertThat(d.purchaseUrl()).isNull());
+    }
+
+    @Test
+    void laterCardCanEnrichAnExistingRowButCannotRearmItOrOverwriteItsOrigin() {
+        settings.setChannelEnabled(true);
+        settings.setPublishFallback(true);
+        var pub = new HotdealStore.Publication(true, false, true, false);
+        var initial = DealParser.uju(uju(3).text()).getFirst();
+        store.snapshot("UJU", List.of(initial), NOW, HotdealStore.State.NEW, pub, null);
+        assertThat(queueAt(2)).isOne();
+        String original = jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class);
+        var confirmed = purchaseCard(3, 801, 44);
+        store.snapshot("UJU", List.of(confirmed), NOW.plusMinutes(5), HotdealStore.State.NEW, pub, null);
+        store.snapshot("UJU_RSS", List.of(initial), NOW.plusMinutes(6), HotdealStore.State.NEW, pub, null);
+        store.snapshot("UJU", List.of(initial), NOW.plusMinutes(7), HotdealStore.State.NEW, pub, null);
+        var query = HotdealQuery.parse("우주딜", false);
+        var row = store.search(query, NOW.plusMinutes(8)).getFirst();
+        assertThat(HotdealNotifications.results(List.of(row))).contains("[우주딜 상품 3](" + confirmed.purchaseUrl() + ")",
+                "[우주딜](https://ujudeal.com/deal/3)", "[뽐뿌](" + confirmed.originUrl() + ")");
+        store.snapshot("UJU", List.of(purchaseCard(3, 802, 55)), NOW.plusMinutes(9), HotdealStore.State.NEW, pub, null);
+        assertThat(store.search(query, NOW.plusMinutes(10))).singleElement().satisfies(d -> {
+            assertThat(d.originUrl()).isEqualTo(confirmed.originUrl());
+            assertThat(d.purchaseUrl()).isNull();
+        });
+        assertThat(queueAt(12)).isZero();
+        assertThat(jdbc.queryForObject("SELECT message FROM MATTERMOST_OUTBOX", String.class)).isEqualTo(original);
     }
 
     @Test
